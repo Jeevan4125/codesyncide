@@ -1,0 +1,294 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  box-sizing: border-box;
+}
+
+/*
+ * Theme Manager defaults (Dark+).
+ * ThemeService overwrites these exact custom properties on
+ * document.documentElement whenever the user switches color themes, so
+ * every value below is just the initial/fallback state - matching the
+ * app's original hardcoded Dark+ look until a theme change happens.
+ */
+:root {
+  --vsc-activity-bar-background: #333333;
+  --vsc-activity-bar-foreground: #ffffff;
+  --vsc-activity-bar-inactive-foreground: #858585;
+  --vsc-activity-bar-border: #454545;
+  --vsc-activity-bar-active-border: #007acc;
+  --vsc-side-bar-background: #252526;
+  --vsc-side-bar-foreground: #d4d4d4;
+  --vsc-side-bar-border: #454545;
+  --vsc-title-bar-active-background: #3c3c3c;
+  --vsc-title-bar-active-foreground: #d4d4d4;
+  --vsc-status-bar-background: #007acc;
+  --vsc-status-bar-foreground: #ffffff;
+  --vsc-editor-background: #1e1e1e;
+  --vsc-editor-foreground: #d4d4d4;
+  --vsc-tab-active-background: #1e1e1e;
+  --vsc-tab-inactive-background: #2d2d2d;
+  --vsc-panel-background: #1e1e1e;
+  --vsc-panel-border: #454545;
+  --vsc-terminal-background: #1e1e1e;
+  --vsc-terminal-foreground: #d4d4d4;
+  --vsc-scrollbar-slider-background: #79797966;
+  --vsc-scrollbar-slider-hover-background: #646464b3;
+  --vsc-selection-background: #264f78;
+  --vsc-accent-color: #007acc;
+  --vsc-focus-border: #007acc;
+  --vsc-button-background: #0e639c;
+  --vsc-button-foreground: #ffffff;
+  --vsc-button-secondary-background: #3a3d41;
+  --vsc-button-secondary-foreground: #d4d4d4;
+  --vsc-input-background: #3c3c3c;
+  --vsc-input-foreground: #d4d4d4;
+  --vsc-input-border: #454545;
+  --vsc-menu-background: #252526;
+  --vsc-menu-foreground: #d4d4d4;
+  --vsc-menu-border: #454545;
+  --vsc-menu-selection-background: #007acc;
+  --vsc-menu-selection-foreground: #ffffff;
+  --vsc-quick-input-background: #252526;
+  --vsc-quick-input-foreground: #d4d4d4;
+  --vsc-quick-input-border: #454545;
+  --vsc-quick-input-list-focus-background: #04395e;
+  --vsc-quick-input-list-focus-foreground: #ffffff;
+  --vsc-link-foreground: #4fc1ff;
+  --vsc-error-foreground: #f14c4c;
+
+  /* Legacy Tailwind semantic tokens - see tailwind.config.js */
+  --ide-background: #1B1B1B;
+  --ide-sidebar: #252526;
+  --ide-topbar: #2D2D30;
+  --ide-card: #2A2D2E;
+  --ide-border: #3C3C3C;
+  --ide-primary: #FFFFFF;
+  --ide-secondary: #A0A0A0;
+  --ide-btn: #2D2D30;
+  --ide-btn-hover: #3A3D41;
+  --ide-accent: #4B5563;
+  --ide-success: #4CAF50;
+}
+
+html, body, #root {
+  height: 100%;
+  width: 100%;
+}
+
+body {
+  font-family: 'Inter', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  background-color: var(--ide-background, #1B1B1B);
+  color: var(--ide-primary, #FFFFFF);
+}
+
+::selection {
+  background: var(--vsc-selection-background, #264f78);
+}
+
+/* Thin, modern, VS Code-style scrollbars, app-wide. 3px thick like VS Code */
+::-webkit-scrollbar {
+  width: 3px;
+  height: 3px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--vsc-scrollbar-slider-background, rgba(255, 255, 255, 0.15));
+  border-radius: 1.5px;
+  transition: background-color 0.15s ease-out;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--vsc-scrollbar-slider-hover-background, rgba(255, 255, 255, 0.35));
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Firefox */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--vsc-scrollbar-slider-background, rgba(255, 255, 255, 0.15)) transparent;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.drag {
+  -webkit-app-region: drag;
+}
+/* VS Code-like smooth scrolling for the entire editor */
+.monaco-scrollable-element {
+  scroll-behavior: smooth !important;
+}
+
+.monaco-editor .scrollbar {
+  transition: opacity 0.3s ease !important;
+}
+
+
+.monaco-editor .view-lines {
+  transition: transform 0.1s cubic-bezier(0.25, 0.46, 0.45, 0.94) !important;
+}
+
+.monaco-editor .margin-view-overlays {
+  transition: transform 0.1s cubic-bezier(0.25, 0.46, 0.45, 0.94) !important;
+}
+
+/* VS Code-like scrollbar styling */
+.monaco-editor .scrollbar .slider {
+  background: rgba(255, 255, 255, 0.2) !important;
+  border-radius: 2px !important;
+  transition: background 0.2s ease !important;
+}
+
+.monaco-editor .scrollbar .slider:hover {
+  background: rgba(255, 255, 255, 0.4) !important;
+}
+
+.monaco-editor .scrollbar .slider.active {
+  background: rgba(255, 255, 255, 0.5) !important;
+}
+
+/* Smooth scrollbar visibility */
+.monaco-editor .monaco-scrollable-element > .scrollbar {
+  transition: opacity 0.3s ease !important;
+}
+
+.monaco-editor .monaco-scrollable-element > .scrollbar.visible {
+  opacity: 1 !important;
+}
+
+.monaco-editor .monaco-scrollable-element > .scrollbar.invisible {
+  opacity: 0 !important;
+}
+
+/* Smooth line numbers */
+.monaco-editor .line-numbers {
+  transition: opacity 0.15s ease !important;
+}
+
+/* Smooth minimap */
+.monaco-editor .minimap {
+  transition: opacity 0.2s ease !important;
+}
+
+/* Enable smooth scrolling for all scroll containers */
+* {
+  scroll-behavior: smooth;
+}
+
+/* For the editor container */
+.editor-container {
+  overflow: hidden !important;
+}
+
+.editor-container .monaco-editor {
+  overflow: hidden !important;
+}
+
+/* VS Code-like smooth scroll performance */
+.monaco-editor .view-overlays {
+  will-change: transform;
+}
+
+.monaco-editor .view-lines {
+  will-change: transform;
+}
+/* ============================================
+   VS Code-like Smooth Scrolling
+   ============================================ */
+
+/* Enable smooth scrolling for Monaco */
+.monaco-scrollable-element {
+  scroll-behavior: smooth !important;
+}
+
+/* Smooth cursor animation */
+.monaco-editor .cursor {
+  transition: left 0.08s cubic-bezier(0.25, 0.46, 0.45, 0.94),
+              top 0.08s cubic-bezier(0.25, 0.46, 0.45, 0.94) !important;
+}
+
+/* Smooth view lines for scroll */
+.monaco-editor .view-lines {
+  transition: transform 0.08s cubic-bezier(0.25, 0.46, 0.45, 0.94) !important;
+  will-change: transform;
+}
+
+.monaco-editor .margin-view-overlays {
+  transition: transform 0.08s cubic-bezier(0.25, 0.46, 0.45, 0.94) !important;
+  will-change: transform;
+}
+
+/* Smooth scrollbar visibility */
+.monaco-editor .scrollbar {
+  transition: opacity 0.3s ease !important;
+}
+
+.monaco-editor .scrollbar .slider {
+  transition: opacity 0.15s ease,
+              background 0.15s ease !important;
+}
+
+/* VS Code-like scrollbar styling */
+.monaco-editor .scrollbar .slider {
+  background: rgba(255, 255, 255, 0.2) !important;
+  border-radius: 2px !important;
+}
+
+.monaco-editor .scrollbar .slider:hover {
+  background: rgba(255, 255, 255, 0.4) !important;
+}
+
+.monaco-editor .scrollbar .slider.active {
+  background: rgba(255, 255, 255, 0.5) !important;
+}
+
+/* Smooth line numbers */
+.monaco-editor .line-numbers {
+  transition: color 0.1s ease !important;
+}
+
+/* GPU acceleration for smoother scroll */
+.monaco-editor .view-overlays {
+  will-change: transform;
+}
+
+/* Hide scrollbar when not scrolling (VS Code style) */
+.monaco-editor .monaco-scrollable-element > .scrollbar {
+  transition: opacity 0.3s ease !important;
+}
+
+.monaco-editor .monaco-scrollable-element > .scrollbar.visible {
+  opacity: 1 !important;
+}
+
+.monaco-editor .monaco-scrollable-element > .scrollbar.invisible {
+  opacity: 0 !important;
+}
+
+/* Smooth minimap */
+.monaco-editor .minimap {
+  transition: opacity 0.2s ease !important;
+}
+
+/* Ensure smooth scrolling for all scrollable elements */
+* {
+  scroll-behavior: smooth;
+}
+
+/* Editor container styles */
+.editor-container {
+  overflow: hidden !important;
+}
+
+.editor-container .monaco-editor {
+  overflow: hidden !important;
+}

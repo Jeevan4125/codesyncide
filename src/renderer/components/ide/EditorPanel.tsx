@@ -1,0 +1,1695 @@
+// src/renderer/components/ide/EditorPanel.tsx
+
+import React, {
+  useState,
+  useRef,
+  useCallback,
+  useEffect,
+  useMemo,
+  forwardRef,
+  useImperativeHandle,
+} from 'react';
+import Editor, { DiffEditor, type OnMount, type DiffOnMount } from '@monaco-editor/react';
+import type * as monacoEditor from 'monaco-editor';
+import { X, Circle, FileCode2, Plus, FolderOpen, Sparkles, GitBranch, Folder, Pin } from 'lucide-react';
+import { getFileIcon } from '../../utils/fileIcons';
+import { setFormattingUiHooks } from '../../modules/prettier-formatter';
+import { setupEmmet } from '../../modules/editor/emmet';
+import Breadcrumbs from './Breadcrumbs';
+import { BreadcrumbItem as BreadcrumbItemType } from '../../modules/breadcrumb/types';
+import { getMonacoTheme } from '../../monacoSetup';
+import SearchEditor from './SearchEditor';
+import { SettingsEditor } from '../../modules/settings';
+import { ProfilesEditor } from '../../modules/profiles';
+import { KeyboardShortcutsEditor } from '../../modules/keyboard-shortcuts';
+import { SettingsJsonEditor } from '../../modules/settings';
+import ImagePreview from './ImagePreview';
+import TabContextMenu from './TabContextMenu';
+import ConfirmDialog from './ConfirmDialog';
+import { setActiveEditor } from './editorAccess';
+import BreakpointManager, { BREAKPOINT_STYLES } from './BreakpointManager';
+import WebView from './WebView';
+
+export interface OpenFile {
+  id: string;
+  path: string;
+  name: string;
+  language: string;
+  content: string;
+  isDirty: boolean;
+  isUntitled?: boolean;
+  diffPayload?: {
+    fileName: string;
+    label: string;
+    oldContent: string;
+    newContent: string;
+    diffLanguage: string;
+  };
+  isImage?: boolean;
+  imageSrc?: string;
+  imageMimeType?: string;
+  imageSize?: number;
+  isPinned?: boolean;
+  // ===== WEBVIEW SUPPORT =====
+  isWebview?: boolean;
+  webviewUrl?: string;
+}
+
+export interface RecentFile {
+  id: string;
+  name: string;
+  path: string;
+}
+
+interface EditorPanelProps {
+  openFiles: OpenFile[];
+  visibleFileIds?: string[];
+  activeFileId: string | null;
+  onSelectTab: (id: string) => void;
+  onCloseTab: (id: string) => void;
+  onContentChange: (id: string, content: string) => void;
+  onSave: (id: string) => void;
+  onReorderTabs?: (fromIndex: number, toIndex: number) => void;
+  onNewFile?: () => void;
+  onOpenFolder?: () => void;
+  onAskAI?: () => void;
+  onCloneRepository?: () => void;
+  onOpenRecentFile?: (path: string) => void;
+  onRemoveRecentFile?: (path: string) => void;
+  onFormattingError?: (filePath: string, message: string) => void;
+  onFileNavigate?: (path: string) => void;
+  onFolderNavigate?: (path: string) => void;
+  onSymbolNavigate?: (symbol: BreadcrumbItemType) => void;
+  formatOnPaste?: boolean;
+  workspaceName?: string;
+  recentFiles?: RecentFile[];
+  fileTree?: any[];
+  onEditorMount?: (editor: any, monaco: any) => void;
+  onBreakpointsChange?: (filePath: string, lines: number[]) => void;
+  onCloseOtherTabs?: (id: string) => void;
+  onCloseTabsToRight?: (index: number) => void;
+  onCloseSavedTabs?: () => void;
+  onCloseAllTabs?: () => void;
+  onTogglePinTab?: (id: string) => void;
+  onSplitRight?: (id: string) => void;
+  onAddFileToChat?: (path: string) => void;
+  onFindFileReferences?: (path: string) => void;
+  workspaceRoot?: string;
+}
+
+export interface EditorPanelHandle {
+  undo: () => void;
+  redo: () => void;
+  getPosition: () => { lineNumber: number; column: number } | null;
+  getDiagnosticsCount: () => { errors: number; warnings: number };
+  getEOL: () => 'LF' | 'CRLF';
+  onStatusChange: (
+    cb: (status: {
+      position: { lineNumber: number; column: number } | null;
+      errors: number;
+      warnings: number;
+      eol: 'LF' | 'CRLF';
+    }) => void
+  ) => () => void;
+  goToLine: (line: number) => void;
+  getBreakpoints: () => number[];
+  toggleBreakpoint: (line: number) => void;
+  clearBreakpoints: () => void;
+}
+
+// ============================================================
+// FIXED: expanded to cover the full language list offered in
+// LanguageModal (previously only ~10 extensions were recognized,
+// everything else silently fell back to 'plaintext'). Also handles
+// bare `Dockerfile` (no extension) via a filename check.
+// ============================================================
+export function languageFromFileName(fileName: string): string {
+  // Dockerfile has no extension — check the bare filename first.
+  const base = fileName.split(/[/\\]/).pop() || fileName;
+  if (/^dockerfile(\..+)?$/i.test(base)) {
+    return 'dockerfile';
+  }
+
+  const ext = fileName.split('.').pop()?.toLowerCase();
+  switch (ext) {
+    case 'ts':
+      return 'typescript';
+    case 'tsx':
+      return 'tsx';
+    case 'js':
+    case 'mjs':
+    case 'cjs':
+      return 'javascript';
+    case 'jsx':
+      return 'jsx';
+    case 'json':
+      return 'json';
+    case 'css':
+      return 'css';
+    case 'scss':
+      return 'scss';
+    case 'less':
+      return 'less';
+    case 'html':
+    case 'htm':
+      return 'html';
+    case 'md':
+    case 'markdown':
+      return 'markdown';
+    case 'py':
+      return 'python';
+    case 'yml':
+    case 'yaml':
+      return 'yaml';
+    case 'xml':
+      return 'xml';
+    case 'sql':
+      return 'sql';
+    case 'java':
+      return 'java';
+    case 'cs':
+      return 'csharp';
+    case 'cpp':
+    case 'cc':
+    case 'cxx':
+    case 'h':
+    case 'hpp':
+      return 'cpp';
+    case 'go':
+      return 'go';
+    case 'rs':
+      return 'rust';
+    case 'php':
+      return 'php';
+    case 'rb':
+      return 'ruby';
+    case 'swift':
+      return 'swift';
+    case 'kt':
+    case 'kts':
+      return 'kotlin';
+    case 'dart':
+      return 'dart';
+    case 'sh':
+    case 'bash':
+      return 'shell';
+    case 'ps1':
+      return 'powershell';
+    case 'graphql':
+    case 'gql':
+      return 'graphql';
+    default:
+      return 'plaintext';
+  }
+}
+
+export function createDiffOpenFile(
+  filePath: string,
+  fileName: string,
+  oldContent: string,
+  newContent: string,
+  label: string
+): OpenFile {
+  return {
+    id: `diff-${filePath}-${Date.now()}`,
+    path: filePath,
+    name: `${fileName} (${label}) \u2194 ${fileName}`,
+    language: 'diff',
+    content: newContent,
+    isDirty: false,
+    diffPayload: {
+      fileName,
+      label,
+      oldContent,
+      newContent,
+      diffLanguage: languageFromFileName(fileName),
+    },
+  };
+}
+
+let styleElement: HTMLStyleElement | null = null;
+
+const injectSmoothScrollStyles = (isDark: boolean) => {
+  if (styleElement) {
+    styleElement.remove();
+    styleElement = null;
+  }
+
+  styleElement = document.createElement('style');
+  styleElement.textContent = `
+    .monaco-scrollable-element {
+      scroll-behavior: smooth !important;
+    }
+    .monaco-editor .view-lines {
+      will-change: transform;
+    }
+
+    .monaco-editor .scrollbar.vertical,
+    .monaco-editor .scrollbar.horizontal {
+      transition: opacity 0.15s ease-out;
+    }
+    .monaco-editor .scrollbar.vertical .slider {
+      width: 6px !important;
+      border-radius: 3px !important;
+      background: ${isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.18)'} !important;
+      transition: background 0.12s ease-out;
+    }
+    .monaco-editor .scrollbar.horizontal .slider {
+      height: 6px !important;
+      border-radius: 3px !important;
+      background: ${isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.18)'} !important;
+      transition: background 0.12s ease-out;
+    }
+    .monaco-editor .scrollbar .slider:hover {
+      background: ${isDark ? 'rgba(255, 255, 255, 0.38)' : 'rgba(0, 0, 0, 0.38)'} !important;
+    }
+    .monaco-editor .scrollbar .slider.active {
+      background: ${isDark ? 'rgba(255, 255, 255, 0.5)' : 'rgba(0, 0, 0, 0.5)'} !important;
+    }
+    .monaco-editor .scrollbar {
+      background: transparent !important;
+    }
+
+    .recent-files-scroll {
+      scrollbar-width: none !important;
+      -ms-overflow-style: none !important;
+    }
+    .recent-files-scroll::-webkit-scrollbar {
+      display: none !important;
+      width: 0 !important;
+      height: 0 !important;
+      background: transparent !important;
+    }
+    .recent-files-scroll::-webkit-scrollbar-track {
+      display: none !important;
+      background: transparent !important;
+    }
+    .recent-files-scroll::-webkit-scrollbar-thumb {
+      display: none !important;
+      background: transparent !important;
+    }
+
+    .monaco-editor {
+      border-radius: 0 0 12px 12px !important;
+      overflow: hidden !important;
+    }
+    .monaco-editor .overflow-guard {
+      border-radius: 0 0 12px 12px !important;
+    }
+    .monaco-editor .monaco-scrollable-element {
+      border-radius: 0 0 12px 12px !important;
+    }
+
+    .monaco-editor,
+    .monaco-editor .overflow-guard,
+    .monaco-editor .monaco-scrollable-element,
+    .monaco-editor .view-lines,
+    .monaco-editor .view-line {
+      transition: background-color 0.3s ease, color 0.3s ease !important;
+    }
+
+    /* CRITICAL FIX: Force editor to accept keyboard input */
+    .monaco-editor {
+      pointer-events: auto !important;
+    }
+    .monaco-editor .view-line {
+      pointer-events: auto !important;
+    }
+    .monaco-editor .inputarea {
+      pointer-events: auto !important;
+      opacity: 1 !important;
+      position: absolute !important;
+      top: 0 !important;
+      left: 0 !important;
+      width: 1px !important;
+      height: 1px !important;
+    }
+    .monaco-editor .monaco-scrollable-element {
+      pointer-events: auto !important;
+    }
+    .monaco-editor .overflow-guard {
+      pointer-events: auto !important;
+    }
+    .monaco-editor .cursors-layer {
+      pointer-events: none !important;
+    }
+
+    ${BREAKPOINT_STYLES}
+  `;
+  document.head.appendChild(styleElement);
+};
+
+const panelSurfaceStyle: React.CSSProperties = {
+  background: 'color-mix(in srgb, var(--ide-background, #1e1e1e) 85%, transparent)',
+  backdropFilter: 'blur(8px)',
+  borderRadius: '12px',
+  margin: '4px',
+  border: '1px solid var(--vsc-side-bar-border, var(--ide-border, #2d2d2d))',
+  boxShadow: '0 4px 24px rgba(0, 0, 0, 0.08), 0 1px 4px rgba(0, 0, 0, 0.04)',
+};
+
+const cardBubbleStyle: React.CSSProperties = {
+  backdropFilter: 'blur(8px)',
+  background: 'color-mix(in srgb, var(--ide-card, #252526) 60%, transparent)',
+  border: '1px solid var(--vsc-side-bar-border, var(--ide-border, #2d2d2d))',
+};
+
+const ghostButtonStyle: React.CSSProperties = {
+  backdropFilter: 'blur(4px)',
+  background: 'color-mix(in srgb, var(--ide-btn, #2a2a2a) 55%, transparent)',
+  border: '1px solid var(--vsc-side-bar-border, var(--ide-border, #2d2d2d))',
+};
+
+const recentRowStyle: React.CSSProperties = {
+  backdropFilter: 'blur(4px)',
+  background: 'color-mix(in srgb, var(--ide-btn, #2a2a2a) 30%, transparent)',
+  border: '1px solid transparent',
+};
+
+const tabBarStyle: React.CSSProperties = {
+  background: 'color-mix(in srgb, var(--ide-topbar, #252526) 45%, transparent)',
+  backdropFilter: 'blur(4px)',
+  borderBottom: '1px solid var(--vsc-side-bar-border, var(--ide-border, #2d2d2d))',
+};
+
+function activeTabStyle(isActive: boolean): React.CSSProperties {
+  return {
+    backdropFilter: isActive ? 'blur(4px)' : 'none',
+    background: isActive
+      ? 'color-mix(in srgb, var(--ide-accent, #007acc) 16%, transparent)'
+      : 'transparent',
+    boxShadow: isActive
+      ? 'inset 0 -2px 0 0 var(--vsc-tab-active-border-top, var(--ide-accent, #007acc))'
+      : 'none',
+  };
+}
+
+function flattenFileTree(tree: any[]): Array<{ id: string; name: string; path: string; type: 'file' | 'folder' }> {
+  const result: Array<{ id: string; name: string; path: string; type: 'file' | 'folder' }> = [];
+
+  const traverse = (node: any) => {
+    result.push({
+      id: node.id,
+      name: node.name,
+      path: node.path,
+      type: node.type,
+    });
+    if (node.children) {
+      node.children.forEach(traverse);
+    }
+  };
+
+  tree.forEach(traverse);
+  return result;
+}
+
+async function copyToClipboard(text: string): Promise<void> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+  } catch {
+    // fall through to legacy path
+  }
+  try {
+    const el = document.createElement('textarea');
+    el.value = text;
+    el.style.position = 'fixed';
+    el.style.opacity = '0';
+    document.body.appendChild(el);
+    el.select();
+    document.execCommand('copy');
+    document.body.removeChild(el);
+  } catch {
+    // best effort only
+  }
+}
+
+function toRelativePath(fullPath: string, root?: string): string {
+  if (!root) return fullPath;
+  const normalize = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+  const nRoot = normalize(root);
+  const nPath = normalize(fullPath);
+  if (nPath.startsWith(nRoot + '/')) return nPath.slice(nRoot.length + 1);
+  if (nPath === nRoot) return '';
+  return fullPath;
+}
+
+const DiffTabContent: React.FC<{ payload: NonNullable<OpenFile['diffPayload']>; theme: string }> = ({
+  payload,
+  theme,
+}) => {
+  const handleDiffMount: DiffOnMount = useCallback((editor) => {
+    editor.updateOptions({
+      renderSideBySide: true,
+      readOnly: true,
+      renderOverviewRuler: true,
+      ignoreTrimWhitespace: false,
+      renderIndicators: true,
+      originalEditable: false,
+      minimap: { enabled: false },
+      fontFamily: 'Consolas, "Courier New", monospace',
+      fontSize: 13,
+      lineHeight: 1.5,
+      scrollBeyondLastLine: false,
+    });
+  }, []);
+
+  return (
+    <div className="h-full flex flex-col" style={{ background: 'var(--ide-background, #1e1e1e)' }}>
+      <div
+        className="flex items-center gap-2 px-3 py-1.5 text-[12px] flex-shrink-0"
+        style={{
+          borderBottom: '1px solid var(--vsc-side-bar-border, #2d2d2d)',
+          color: 'var(--vsc-foreground)',
+          background: 'var(--ide-topbar, #252526)',
+        }}
+      >
+        <span className="opacity-90">{payload.fileName}</span>
+        <span className="opacity-50">({payload.label})</span>
+        <span className="opacity-50">&#8596;</span>
+        <span className="opacity-90">{payload.fileName}</span>
+      </div>
+      <div className="flex-1 overflow-hidden">
+        <DiffEditor
+          height="100%"
+          language={payload.diffLanguage}
+          original={payload.oldContent}
+          modified={payload.newContent}
+          theme={theme}
+          onMount={handleDiffMount}
+          options={{
+            readOnly: true,
+            renderSideBySide: true,
+            automaticLayout: true,
+          }}
+        />
+      </div>
+    </div>
+  );
+};
+
+const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
+  (
+    {
+      openFiles: allOpenFiles,
+      visibleFileIds,
+      activeFileId,
+      onSelectTab,
+      onCloseTab,
+      onContentChange,
+      onSave,
+      onReorderTabs,
+      onNewFile,
+      onOpenFolder,
+      onAskAI,
+      onCloneRepository,
+      onOpenRecentFile,
+      onRemoveRecentFile,
+      onFormattingError,
+      onFileNavigate,
+      onFolderNavigate,
+      onSymbolNavigate,
+      formatOnPaste = true,
+      workspaceName = 'Workspace',
+      recentFiles = [],
+      fileTree = [],
+      onEditorMount,
+      onBreakpointsChange,
+      onCloseOtherTabs,
+      onCloseTabsToRight,
+      onCloseSavedTabs,
+      onCloseAllTabs,
+      onTogglePinTab,
+      onSplitRight,
+      onAddFileToChat,
+      onFindFileReferences,
+      workspaceRoot,
+    },
+    ref
+  ) => {
+    const openFiles = useMemo(
+      () =>
+        visibleFileIds ? allOpenFiles.filter((f) => visibleFileIds.includes(f.id)) : allOpenFiles,
+      [allOpenFiles, visibleFileIds]
+    );
+
+    const [dragIndex, setDragIndex] = useState<number | null>(null);
+    const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+    const draggingRef = useRef<number | null>(null);
+    const editorRef = useRef<monacoEditor.editor.IStandaloneCodeEditor | null>(null);
+    const monacoRef = useRef<typeof monacoEditor | null>(null);
+    const statusListenersRef = useRef<
+      Set<
+        (status: {
+          position: { lineNumber: number; column: number } | null;
+          errors: number;
+          warnings: number;
+          eol: 'LF' | 'CRLF';
+        }) => void
+      >
+    >(new Set());
+    const formattingErrorRef = useRef(onFormattingError);
+    const contentChangeTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+    const activeFileIdRef = useRef(activeFileId);
+    const isUpdatingContentRef = useRef(false);
+    const isEditorReadyRef = useRef(false);
+    const breakpointManagerRef = useRef<BreakpointManager | null>(null);
+    const isEditorFocusedRef = useRef(false);
+
+    const [contextMenu, setContextMenu] = useState<{
+      x: number;
+      y: number;
+      file: OpenFile;
+      index: number;
+    } | null>(null);
+    const [pendingCloseFile, setPendingCloseFile] = useState<OpenFile | null>(null);
+    const [pinnedIds, setPinnedIds] = useState<Set<string>>(new Set());
+
+    const activeFile = openFiles.find((f) => f.id === activeFileId) ?? null;
+    const isDiffTab = activeFile?.language === 'diff' && !!activeFile.diffPayload;
+    const isImageTab = activeFile?.language === 'image' && !!activeFile.isImage;
+    const isWebViewTab = activeFile?.language === 'webview' && !!activeFile.isWebview;
+
+    const [monacoTheme, setMonacoTheme] = useState<string>(() => getMonacoTheme());
+    const [isDarkTheme, setIsDarkTheme] = useState<boolean>(() => {
+      const theme = getMonacoTheme();
+      return theme === 'vs-dark' || theme.includes('dark');
+    });
+
+    const getBreakpointManager = useCallback(() => {
+      if (!breakpointManagerRef.current) {
+        breakpointManagerRef.current = BreakpointManager.getInstance();
+      }
+      return breakpointManagerRef.current;
+    }, []);
+
+    useEffect(() => {
+      const manager = getBreakpointManager();
+      if (editorRef.current && monacoRef.current) {
+        manager.initialize(editorRef.current, monacoRef.current);
+      }
+    }, [getBreakpointManager]);
+
+    const getBreakpoints = useCallback((): number[] => {
+      if (!activeFile) return [];
+      const manager = getBreakpointManager();
+      const bps = manager.getBreakpoints(activeFile.path);
+      return bps.filter(bp => bp.enabled).map(bp => bp.line).sort((a, b) => a - b);
+    }, [activeFile, getBreakpointManager]);
+
+    const toggleBreakpoint = useCallback((line: number) => {
+      if (!activeFile) return;
+      const manager = getBreakpointManager();
+      manager.toggleBreakpoint(line);
+
+      if (onBreakpointsChange) {
+        const bps = manager.getBreakpoints(activeFile.path);
+        const lines = bps.filter(bp => bp.enabled).map(bp => bp.line).sort((a, b) => a - b);
+        onBreakpointsChange(activeFile.path, lines);
+      }
+    }, [activeFile, getBreakpointManager, onBreakpointsChange]);
+
+    const clearBreakpoints = useCallback(() => {
+      if (!activeFile) return;
+      const manager = getBreakpointManager();
+      manager.clearBreakpoints(activeFile.path);
+
+      if (onBreakpointsChange) {
+        onBreakpointsChange(activeFile.path, []);
+      }
+    }, [activeFile, getBreakpointManager, onBreakpointsChange]);
+
+    useEffect(() => {
+      const manager = getBreakpointManager();
+      const unsubscribe = manager.addListener((event) => {
+        if (event.type === 'updated' || event.type === 'cleared') {
+          if (onBreakpointsChange && activeFile) {
+            const bps = manager.getBreakpoints(activeFile.path);
+            const lines = bps.filter(bp => bp.enabled).map(bp => bp.line).sort((a, b) => a - b);
+            onBreakpointsChange(activeFile.path, lines);
+          }
+        }
+      });
+      return () => unsubscribe();
+    }, [activeFile, getBreakpointManager, onBreakpointsChange]);
+
+    // FIX: re-focus after window focus
+    useEffect(() => {
+      const handleWindowFocus = () => {
+        if (editorRef.current && isEditorReadyRef.current && !isDiffTab && !isImageTab && !isWebViewTab) {
+          requestAnimationFrame(() => {
+            try {
+              editorRef.current?.updateOptions({ readOnly: false });
+              editorRef.current?.focus();
+            } catch (e) {
+              // ignore
+            }
+          });
+        }
+      };
+
+      window.addEventListener('focus', handleWindowFocus);
+      return () => window.removeEventListener('focus', handleWindowFocus);
+    }, [isDiffTab, isImageTab, isWebViewTab]);
+
+    useEffect(() => {
+      const observer = new MutationObserver(() => {
+        const newTheme = getMonacoTheme();
+        const isDark = newTheme === 'vs-dark' || newTheme.includes('dark');
+
+        setMonacoTheme(newTheme);
+        setIsDarkTheme(isDark);
+
+        if (editorRef.current) {
+          try {
+            const monaco = (window as any).monaco;
+            if (monaco) {
+              monaco.editor.setTheme(newTheme);
+            }
+          } catch (error) {
+            // Ignore
+          }
+        }
+
+        injectSmoothScrollStyles(isDark);
+      });
+
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-theme-kind', 'data-theme-id', 'data-theme'],
+      });
+
+      const handleThemeChanged = (event: CustomEvent) => {
+        const { isDark } = event.detail || {};
+        if (isDark !== undefined) {
+          const newTheme = isDark ? 'vs-dark' : 'vs-light';
+          setMonacoTheme(newTheme);
+          setIsDarkTheme(isDark);
+
+          if (editorRef.current) {
+            try {
+              const monaco = (window as any).monaco;
+              if (monaco) {
+                monaco.editor.setTheme(newTheme);
+              }
+            } catch (error) {
+              // Ignore
+            }
+          }
+          injectSmoothScrollStyles(isDark);
+        }
+      };
+
+      window.addEventListener('themeChanged', handleThemeChanged as EventListener);
+
+      return () => {
+        observer.disconnect();
+        window.removeEventListener('themeChanged', handleThemeChanged as EventListener);
+      };
+    }, []);
+
+    useEffect(() => {
+      injectSmoothScrollStyles(isDarkTheme);
+    }, []);
+
+    useEffect(() => {
+      if (activeFileIdRef.current !== activeFileId) {
+        activeFileIdRef.current = activeFileId;
+
+        if (
+          activeFile &&
+          !isDiffTab &&
+          !isImageTab &&
+          !isWebViewTab &&
+          editorRef.current &&
+          !isUpdatingContentRef.current &&
+          isEditorReadyRef.current
+        ) {
+          const model = editorRef.current.getModel();
+          if (model && model.getValue() !== activeFile.content) {
+            isUpdatingContentRef.current = true;
+            model.setValue(activeFile.content);
+            setTimeout(() => {
+              isUpdatingContentRef.current = false;
+            }, 50);
+          }
+        }
+      }
+    }, [activeFileId, activeFile, isDiffTab, isImageTab, isWebViewTab]);
+
+    // Reset editor refs when no active file
+    useEffect(() => {
+      if (!activeFile) {
+        editorRef.current = null;
+        monacoRef.current = null;
+        isEditorReadyRef.current = false;
+        activeFileIdRef.current = null;
+      }
+    }, [activeFile]);
+
+    const handleEditorChange = useCallback(
+      (value: string | undefined) => {
+        if (!activeFile) return;
+
+        if (contentChangeTimeoutRef.current) {
+          clearTimeout(contentChangeTimeoutRef.current);
+          contentChangeTimeoutRef.current = null;
+        }
+
+        contentChangeTimeoutRef.current = setTimeout(() => {
+          if (activeFile.content !== (value ?? '')) {
+            onContentChange(activeFile.id, value ?? '');
+          }
+          contentChangeTimeoutRef.current = null;
+        }, 50);
+      },
+      [activeFile, onContentChange]
+    );
+
+    useEffect(() => {
+      return () => {
+        if (contentChangeTimeoutRef.current) {
+          clearTimeout(contentChangeTimeoutRef.current);
+          contentChangeTimeoutRef.current = null;
+        }
+      };
+    }, []);
+
+    const computeStatus = useCallback(() => {
+      const editor = editorRef.current;
+      const monacoNs = monacoRef.current;
+      if (!editor || !monacoNs) {
+        return {
+          position: null as { lineNumber: number; column: number } | null,
+          errors: 0,
+          warnings: 0,
+          eol: 'LF' as 'LF' | 'CRLF',
+        };
+      }
+      const pos = editor.getPosition();
+      const model = editor.getModel();
+      let errors = 0;
+      let warnings = 0;
+      if (model) {
+        const markers = monacoNs.editor.getModelMarkers({ resource: model.uri });
+        for (const m of markers) {
+          if (m.severity === monacoNs.MarkerSeverity.Error) errors++;
+          else if (m.severity === monacoNs.MarkerSeverity.Warning) warnings++;
+        }
+      }
+      const eol = model?.getEOL() === '\r\n' ? 'CRLF' : ('LF' as 'LF' | 'CRLF');
+      return {
+        position: pos ? { lineNumber: pos.lineNumber, column: pos.column } : null,
+        errors,
+        warnings,
+        eol,
+      };
+    }, []);
+
+    const broadcastStatus = useCallback(() => {
+      const status = computeStatus();
+      statusListenersRef.current.forEach((cb) => cb(status));
+    }, [computeStatus]);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        undo: () => {
+          const editor = editorRef.current;
+          if (!editor) return;
+          requestAnimationFrame(() => {
+            editor.focus();
+          });
+          editor.trigger('menu', 'undo', null);
+        },
+        redo: () => {
+          const editor = editorRef.current;
+          if (!editor) return;
+          requestAnimationFrame(() => {
+            editor.focus();
+          });
+          editor.trigger('menu', 'redo', null);
+        },
+        getPosition: () => computeStatus().position,
+        getDiagnosticsCount: () => {
+          const { errors, warnings } = computeStatus();
+          return { errors, warnings };
+        },
+        getEOL: () => computeStatus().eol,
+        onStatusChange: (cb) => {
+          statusListenersRef.current.add(cb);
+          cb(computeStatus());
+          return () => {
+            statusListenersRef.current.delete(cb);
+          };
+        },
+        goToLine: (line: number) => {
+          const editor = editorRef.current;
+          if (!editor) return;
+          const model = editor.getModel();
+          if (!model) return;
+          const lineCount = model.getLineCount();
+          if (line < 1 || line > lineCount) {
+            console.warn(`Line ${line} is out of range (1-${lineCount})`);
+            return;
+          }
+          editor.setPosition({ lineNumber: line, column: 1 });
+          editor.revealLine(line, 1);
+          requestAnimationFrame(() => {
+            editor.focus();
+          });
+        },
+        getBreakpoints,
+        toggleBreakpoint,
+        clearBreakpoints,
+      }),
+      [computeStatus, getBreakpoints, toggleBreakpoint, clearBreakpoints]
+    );
+
+    useEffect(() => {
+      formattingErrorRef.current = onFormattingError;
+    }, [onFormattingError]);
+
+    useEffect(() => {
+      setFormattingUiHooks({
+        onFormattingError: (filePath: string, message: string) => {
+          formattingErrorRef.current?.(filePath, message);
+        },
+      });
+    }, []);
+
+    const handleEditorMount: OnMount = useCallback(
+      (editor, monaco) => {
+        editorRef.current = editor;
+        monacoRef.current = monaco;
+        isEditorReadyRef.current = true;
+
+        setActiveEditor(editor, monaco);
+        console.log('🔥 Editor mounted and stored!');
+
+        const container = editor.getContainerDomNode();
+        if (container) {
+          (container as any).__editor = editor;
+          (container as any)._editor = editor;
+          (window as any).__activeEditor = editor;
+          console.log('✅ Editor exposed to DOM for GoToLine');
+        }
+
+        setupEmmet(editor, monaco);
+
+        const manager = getBreakpointManager();
+        manager.initialize(editor, monaco);
+
+        // Track focus
+        editor.onDidFocusEditorText(() => {
+          isEditorFocusedRef.current = true;
+        });
+
+        editor.onDidBlurEditorText(() => {
+          isEditorFocusedRef.current = false;
+        });
+
+        editor.onDidChangeCursorPosition(() => broadcastStatus());
+        editor.onDidChangeModelContent(() => broadcastStatus());
+        editor.onDidChangeModel(() => broadcastStatus());
+        monaco.editor.onDidChangeMarkers(() => broadcastStatus());
+        broadcastStatus();
+
+        editor.updateOptions({
+          smoothScrolling: true,
+          cursorSmoothCaretAnimation: 'off',
+          cursorBlinking: 'solid',
+          renderWhitespace: 'selection',
+          renderControlCharacters: false,
+          renderLineHighlight: 'all',
+          renderFinalNewline: 'on',
+          codeLens: false,
+          inlayHints: { enabled: 'off' },
+          automaticLayout: true,
+          readOnly: false,
+          domReadOnly: false,
+        });
+
+        if (container) {
+          const applySmoothScroll = (element: Element) => {
+            if (element.classList && element.classList.contains('monaco-scrollable-element')) {
+              (element as HTMLElement).style.scrollBehavior = 'smooth';
+            }
+            for (let i = 0; i < element.children.length; i++) {
+              applySmoothScroll(element.children[i]);
+            }
+          };
+
+          applySmoothScroll(container);
+
+          const observer = new MutationObserver(() => {
+            const scrollables = container.querySelectorAll('.monaco-scrollable-element');
+            scrollables.forEach((el) => {
+              (el as HTMLElement).style.scrollBehavior = 'smooth';
+            });
+          });
+
+          observer.observe(container, {
+            childList: true,
+            subtree: true,
+          });
+
+          (editor as any).__scrollObserver = observer;
+        }
+
+        editor.addCommand(monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF, () => {
+          editor.getAction('editor.action.formatDocument')?.run();
+        });
+
+        editor.addCommand(
+          monaco.KeyMod.chord(
+            monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK,
+            monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyF
+          ),
+          () => {
+            const selection = editor.getSelection();
+            const hasSelection = selection && !selection.isEmpty();
+            editor
+              .getAction(
+                hasSelection ? 'editor.action.formatSelection' : 'editor.action.formatDocument'
+              )
+              ?.run();
+          }
+        );
+
+        editor.onDidPaste((e) => {
+          if (!formatOnPaste) return;
+          const model = editor.getModel();
+          if (!model) return;
+
+          const cursorBefore = editor.getPosition();
+          editor.setSelection(e.range);
+          editor
+            .getAction('editor.action.formatSelection')
+            ?.run()
+            .finally(() => {
+              if (cursorBefore) {
+                editor.setPosition(cursorBefore);
+              }
+            });
+        });
+
+        editor.addCommand(monaco.KeyCode.F9, () => {
+          const pos = editor.getPosition();
+          if (pos) {
+            toggleBreakpoint(pos.lineNumber);
+          }
+        });
+
+        if (onEditorMount) {
+          onEditorMount(editor, monaco);
+        }
+
+        // CRITICAL: Force focus
+        requestAnimationFrame(() => {
+          editor.focus();
+          console.log('✅ Editor focused on mount');
+        });
+
+        return () => {
+          const observer = (editor as any).__scrollObserver;
+          if (observer) observer.disconnect();
+          isEditorReadyRef.current = false;
+          editorRef.current = null;
+          monacoRef.current = null;
+          setActiveEditor(null, null);
+        };
+      },
+      [formatOnPaste, broadcastStatus, onEditorMount, getBreakpointManager, toggleBreakpoint]
+    );
+
+    const handleKeyDown = (e: React.KeyboardEvent) => {
+      // Only handle global shortcuts - let all other keys pass through
+      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+        e.preventDefault();
+        if (activeFile && !isDiffTab && !isImageTab && !isWebViewTab) onSave(activeFile.id);
+        return;
+      }
+
+      if (e.key === 'F9') {
+        e.preventDefault();
+        const editor = editorRef.current;
+        const line = editor?.getPosition()?.lineNumber;
+        if (line != null) toggleBreakpoint(line);
+        return;
+      }
+
+      // Let all other key events pass through to the editor
+    };
+
+    const handleTabDragStart = (e: React.DragEvent, index: number) => {
+      draggingRef.current = index;
+      setDragIndex(index);
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', String(index));
+    };
+
+    const handleTabDragOver = (e: React.DragEvent, index: number) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (draggingRef.current === null) return;
+      if (dragOverIndex !== index) {
+        setDragOverIndex(index);
+      }
+    };
+
+    const handleTabDragLeave = (index: number) => {
+      setDragOverIndex((cur) => (cur === index ? null : cur));
+    };
+
+    const handleTabDrop = (e: React.DragEvent, index: number) => {
+      e.preventDefault();
+      const fromIndex = draggingRef.current;
+      if (fromIndex === null || fromIndex === index) {
+        resetDragState();
+        return;
+      }
+      onReorderTabs?.(fromIndex, index);
+      resetDragState();
+    };
+
+    const handleTabDragEnd = () => {
+      resetDragState();
+    };
+
+    const resetDragState = () => {
+      draggingRef.current = null;
+      setDragIndex(null);
+      setDragOverIndex(null);
+    };
+
+    const handleTabContextMenu = useCallback(
+      (e: React.MouseEvent, file: OpenFile, index: number) => {
+        e.preventDefault();
+        e.stopPropagation();
+
+        const target = e.currentTarget as HTMLElement;
+        const rect = target.getBoundingClientRect();
+
+        const x = e.clientX;
+        const y = Math.min(e.clientY, rect.bottom);
+
+        setContextMenu({ x, y, file, index });
+      },
+      []
+    );
+
+    const closeContextMenu = useCallback(() => setContextMenu(null), []);
+
+    const isPinned = useCallback(
+      (file: OpenFile) => file.isPinned ?? pinnedIds.has(file.id),
+      [pinnedIds]
+    );
+
+    const handleTogglePin = useCallback(
+      (id: string) => {
+        if (onTogglePinTab) {
+          onTogglePinTab(id);
+        } else {
+          setPinnedIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+          });
+        }
+      },
+      [onTogglePinTab]
+    );
+
+    const handleCloseOthers = useCallback(
+      (id: string) => {
+        if (onCloseOtherTabs) {
+          onCloseOtherTabs(id);
+        } else {
+          openFiles.forEach((f) => {
+            if (f.id !== id) onCloseTab(f.id);
+          });
+        }
+      },
+      [onCloseOtherTabs, openFiles, onCloseTab]
+    );
+
+    const handleCloseToRight = useCallback(
+      (index: number) => {
+        if (onCloseTabsToRight) {
+          onCloseTabsToRight(index);
+        } else {
+          openFiles.slice(index + 1).forEach((f) => onCloseTab(f.id));
+        }
+      },
+      [onCloseTabsToRight, openFiles, onCloseTab]
+    );
+
+    const handleCloseSaved = useCallback(() => {
+      if (onCloseSavedTabs) {
+        onCloseSavedTabs();
+      } else {
+        openFiles.forEach((f) => {
+          if (!f.isDirty) onCloseTab(f.id);
+        });
+      }
+    }, [onCloseSavedTabs, openFiles, onCloseTab]);
+
+    const handleCloseAll = useCallback(() => {
+      if (onCloseAllTabs) {
+        onCloseAllTabs();
+      } else {
+        openFiles.forEach((f) => onCloseTab(f.id));
+      }
+    }, [onCloseAllTabs, openFiles, onCloseTab]);
+
+    const handleCopyPath = useCallback((path: string) => {
+      void copyToClipboard(path);
+    }, []);
+
+    const handleCopyRelativePath = useCallback(
+      (path: string) => {
+        void copyToClipboard(toRelativePath(path, workspaceRoot));
+      },
+      [workspaceRoot]
+    );
+
+    const handleCopyBreadcrumbsPath = useCallback(
+      (path: string) => {
+        const rel = toRelativePath(path, workspaceRoot);
+        void copyToClipboard(rel.split(/[/\\]/).join(' > '));
+      },
+      [workspaceRoot]
+    );
+
+    const handleRevealInFileExplorer = useCallback((path: string) => {
+      const api = (window as any).electronAPI;
+      if (api?.revealInFileExplorer) {
+        api.revealInFileExplorer(path);
+      } else if (api?.showItemInFolder) {
+        api.showItemInFolder(path);
+      } else {
+        console.warn('[TabContextMenu] No electronAPI method available to reveal in OS file explorer:', path);
+      }
+    }, []);
+
+    const handleRevealInExplorerView = useCallback(
+      (path: string) => {
+        if (onFolderNavigate) {
+          const parent = path.split(/[/\\]/).slice(0, -1).join('/');
+          onFolderNavigate(parent || path);
+        }
+        onFileNavigate?.(path);
+      },
+      [onFolderNavigate, onFileNavigate]
+    );
+
+    const handleSplitRight = useCallback(
+      (id: string) => {
+        if (onSplitRight) {
+          onSplitRight(id);
+        } else {
+          console.warn('[TabContextMenu] onSplitRight is not wired up');
+        }
+      },
+      [onSplitRight]
+    );
+
+    const handleAddFileToChat = useCallback(
+      (path: string) => {
+        if (onAddFileToChat) {
+          onAddFileToChat(path);
+        } else {
+          const event = new CustomEvent('addFileToChat', { detail: { path } });
+          window.dispatchEvent(event);
+        }
+      },
+      [onAddFileToChat]
+    );
+
+    const handleFindFileReferences = useCallback(
+      (path: string) => {
+        if (onFindFileReferences) {
+          onFindFileReferences(path);
+        } else {
+          const event = new CustomEvent('findFileReferences', { detail: { path } });
+          window.dispatchEvent(event);
+        }
+      },
+      [onFindFileReferences]
+    );
+
+    // ============================================================
+    // CLOSE TAB WITH UNSAVED WARNING - Using ConfirmDialog
+    // ============================================================
+    const handleCloseTabWithWarning = useCallback((file: OpenFile, event: React.MouseEvent) => {
+      event.stopPropagation();
+      const hasUnsavedChanges = file.isDirty && file.language !== 'diff' && !file.isImage && !file.isWebview;
+
+      if (hasUnsavedChanges) {
+        setPendingCloseFile(file);
+      } else {
+        onCloseTab(file.id);
+      }
+    }, [onCloseTab]);
+
+    const confirmPendingClose = useCallback(() => {
+      if (pendingCloseFile) {
+        onCloseTab(pendingCloseFile.id);
+      }
+      setPendingCloseFile(null);
+    }, [pendingCloseFile, onCloseTab]);
+
+    const cancelPendingClose = useCallback(() => {
+      setPendingCloseFile(null);
+    }, []);
+
+    const editorOptions = useMemo<monacoEditor.editor.IStandaloneEditorConstructionOptions>(
+      () => ({
+        smoothScrolling: true,
+        cursorSmoothCaretAnimation: 'off',
+        cursorBlinking: 'solid',
+        scrollbar: {
+          vertical: 'auto',
+          horizontal: 'auto',
+          verticalScrollbarSize: 6,
+          horizontalScrollbarSize: 6,
+          useShadows: false,
+          verticalHasArrows: false,
+          horizontalHasArrows: false,
+          alwaysConsumeMouseWheel: false,
+        },
+        fontFamily: 'Consolas, "Courier New", monospace',
+        fontSize: 13,
+        lineHeight: 1.5,
+        fontLigatures: true,
+        minimap: {
+          enabled: true,
+          size: 'proportional',
+          showSlider: 'mouseover',
+          renderCharacters: true,
+          maxColumn: 120,
+        },
+        cursorStyle: 'line',
+        cursorWidth: 2,
+        cursorSurroundingLines: 3,
+        cursorSurroundingLinesStyle: 'default',
+        selectionHighlight: true,
+        occurrencesHighlight: 'off',
+        tabSize: 2,
+        insertSpaces: true,
+        detectIndentation: true,
+        folding: true,
+        foldingStrategy: 'indentation',
+        foldingHighlight: true,
+        renderWhitespace: 'selection',
+        renderControlCharacters: false,
+        renderLineHighlight: 'all',
+        renderFinalNewline: 'on',
+        glyphMargin: true,
+        lineNumbers: 'on',
+        lineNumbersMinChars: 3,
+        autoClosingBrackets: 'languageDefined',
+        autoClosingQuotes: 'languageDefined',
+        autoClosingDelete: 'auto',
+        autoIndent: 'advanced',
+        formatOnPaste: true,
+        formatOnType: true,
+        quickSuggestions: {
+          other: true,
+          comments: false,
+          strings: false,
+        },
+        parameterHints: {
+          enabled: true,
+          cycle: false,
+        },
+        colorDecorators: true,
+        links: true,
+        bracketPairColorization: {
+          enabled: true,
+          independentColorPoolPerBracketType: false,
+        },
+        find: {
+          addExtraSpaceOnTop: false,
+          autoFindInSelection: 'never',
+          seedSearchStringFromSelection: 'always',
+        },
+        accessibilitySupport: 'off',
+        codeLens: false,
+        inlayHints: { enabled: 'off' },
+        contextmenu: true,
+        copyWithSyntaxHighlighting: true,
+        dropIntoEditor: {
+          enabled: true,
+        },
+        wordWrap: 'off',
+        wrappingIndent: 'none',
+        automaticLayout: true,
+        readOnly: false,
+        domReadOnly: false,
+        dragAndDrop: true,
+      }),
+      []
+    );
+
+    // Empty state
+    if (openFiles.length === 0 || !activeFile) {
+      return (
+        <div
+          className="h-full flex flex-col items-center justify-center text-center px-4 overflow-y-auto"
+          style={panelSurfaceStyle}
+        >
+          <div className="w-full max-w-[480px]">
+            <div
+              className="w-14 h-14 rounded-2xl flex items-center justify-center mx-auto mb-4"
+              style={cardBubbleStyle}
+            >
+              <FileCode2 size={26} className="text-secondary/50" />
+            </div>
+
+            <p className="text-sm font-medium text-primary mb-1">No file open</p>
+            <p className="text-xs text-secondary/70 max-w-xs mx-auto">
+              Select a file from the explorer, or create a new one to start editing.
+            </p>
+
+            <div className="flex items-center gap-1.5 flex-wrap justify-center mt-3">
+              <button
+                onClick={onNewFile}
+                className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] text-secondary hover:bg-btn-hover hover:text-primary transition-all duration-100"
+                style={ghostButtonStyle}
+              >
+                <Plus size={12} />
+                New file
+              </button>
+              <button
+                onClick={onOpenFolder}
+                className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] text-secondary hover:bg-btn-hover hover:text-primary transition-all duration-100"
+                style={ghostButtonStyle}
+              >
+                <FolderOpen size={12} />
+                Open folder
+              </button>
+              <button
+                onClick={onCloneRepository}
+                className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] text-secondary hover:bg-btn-hover hover:text-primary transition-all duration-100"
+                style={ghostButtonStyle}
+              >
+                <GitBranch size={12} />
+                Clone Repository
+              </button>
+              <button
+                onClick={onAskAI}
+                className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] text-secondary hover:bg-btn-hover hover:text-primary transition-all duration-100"
+                style={ghostButtonStyle}
+              >
+                <Sparkles size={12} />
+                Ask AI
+              </button>
+            </div>
+
+            {recentFiles && recentFiles.length > 0 && (
+              <div className="mt-6 text-left w-full">
+                <p className="text-[10px] font-medium text-secondary/40 uppercase tracking-wider mb-1.5 text-center">
+                  Recent
+                </p>
+                <div className="recent-files-scroll max-h-[200px] overflow-y-auto space-y-0.5 px-1">
+                  {recentFiles.slice(0, 10).map((file, index) => {
+                    const folderName = file.name || file.path.split(/[/\\]/).pop() || 'Untitled';
+                    const parentDir = file.path.split(/[/\\]/).slice(0, -1).join('/') || file.path;
+
+                    return (
+                      <div
+                        key={file.id || index}
+                        className="group flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-btn-hover/40 transition-all duration-100 cursor-pointer"
+                        style={recentRowStyle}
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.borderColor =
+                            'var(--vsc-side-bar-border, var(--ide-border, #2d2d2d))';
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.borderColor = 'transparent';
+                        }}
+                        onClick={() => onOpenRecentFile?.(file.path)}
+                      >
+                        <Folder size={13} className="text-secondary/40 flex-shrink-0" />
+                        <div className="flex-1 min-w-0 text-left">
+                          <span className="text-[11px] text-primary truncate block leading-tight">
+                            {folderName}
+                          </span>
+                          <span className="text-[9px] text-secondary/40 truncate block leading-tight">
+                            {parentDir}
+                          </span>
+                        </div>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRemoveRecentFile?.(file.path);
+                          }}
+                          className="p-0.5 rounded hover:bg-btn-hover text-secondary/30 hover:text-secondary/70 transition-all duration-100 opacity-0 group-hover:opacity-100 flex-shrink-0"
+                          title="Remove from recent"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {recentFiles.length > 10 && (
+                    <button className="w-full text-center text-[10px] text-secondary/30 hover:text-secondary/60 transition-colors py-1">
+                      More...
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className="h-full flex flex-col"
+        style={{ ...panelSurfaceStyle, overflow: 'hidden' }}
+        onKeyDownCapture={handleKeyDown}
+      >
+        {/* Tab Bar */}
+        <div
+          className="flex items-center overflow-x-auto flex-shrink-0 scrollbar-thin px-2 py-1.5 gap-0.5"
+          style={tabBarStyle}
+        >
+          {openFiles.map((file, index) => {
+            const isActive = file.id === activeFileId;
+            const isDragging = dragIndex === index;
+            const isDragOver = dragOverIndex === index && dragIndex !== index;
+            const isDiff = file.language === 'diff';
+            const isImage = file.language === 'image';
+            const isWebView = file.language === 'webview';
+            const pinned = isPinned(file);
+            const hasUnsavedChanges = !isDiff && !isImage && !isWebView && file.isDirty;
+
+            return (
+              <div
+                key={file.id}
+                draggable
+                onDragStart={(e) => handleTabDragStart(e, index)}
+                onDragOver={(e) => handleTabDragOver(e, index)}
+                onDragLeave={() => handleTabDragLeave(index)}
+                onDrop={(e) => handleTabDrop(e, index)}
+                onDragEnd={handleTabDragEnd}
+                onClick={() => onSelectTab(file.id)}
+                onContextMenu={(e) => handleTabContextMenu(e, file, index)}
+                className={`group flex items-center gap-1.5 px-3 py-1 text-xs cursor-pointer select-none flex-shrink-0 transition-all duration-150 rounded-md ${
+                  isActive
+                    ? 'text-primary'
+                    : 'text-secondary hover:bg-btn-hover/30 hover:text-primary'
+                } ${isDragging ? 'opacity-40 scale-95' : ''} ${
+                  isDragOver ? 'scale-105 bg-primary/5' : ''
+                }`}
+                style={activeTabStyle(isActive)}
+                title={file.path}
+              >
+                {pinned && <Pin size={10} className="flex-shrink-0 opacity-60 rotate-45" />}
+                <span className="flex-shrink-0">
+                  {isDiff ? <FileCode2 size={13} /> : 
+                   isImage ? <FileCode2 size={13} className="text-blue-400" /> :
+                   isWebView ? <span className="text-green-400">🌐</span> :
+                   getFileIcon(file.name)}
+                </span>
+                <span className="truncate max-w-[220px]">{file.name}</span>
+                
+                {hasUnsavedChanges && (
+                  <span title="Unsaved changes" className="flex-shrink-0">
+                    <Circle 
+                      size={8} 
+                      className="fill-current text-secondary/60" 
+                    />
+                  </span>
+                )}
+
+                {!pinned ? (
+                  <button
+                    onClick={(e) => handleCloseTabWithWarning(file, e)}
+                    className={`p-0.5 rounded hover:bg-btn-hover flex-shrink-0 transition-all duration-150 ${
+                      isActive || hasUnsavedChanges ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                    }`}
+                    title={hasUnsavedChanges ? "Close (unsaved changes)" : "Close"}
+                  >
+                    <X 
+                      size={10} 
+                      className={hasUnsavedChanges ? "text-secondary/60 hover:text-red-400" : "text-secondary hover:text-primary"} 
+                    />
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
+
+          {onNewFile && (
+            <button
+              onClick={onNewFile}
+              className="flex items-center justify-center w-6 h-6 rounded hover:bg-btn-hover/30 text-secondary hover:text-primary transition-all duration-150 flex-shrink-0"
+              title="New File"
+            >
+              <Plus size={14} />
+            </button>
+          )}
+        </div>
+
+        {contextMenu && (
+          <TabContextMenu
+            x={contextMenu.x}
+            y={contextMenu.y}
+            file={contextMenu.file}
+            index={contextMenu.index}
+            totalTabs={openFiles.length}
+            onClose={closeContextMenu}
+            onCloseTab={onCloseTab}
+            onCloseOthers={handleCloseOthers}
+            onCloseToRight={handleCloseToRight}
+            onCloseSaved={handleCloseSaved}
+            onCloseAll={handleCloseAll}
+            onCopyPath={handleCopyPath}
+            onCopyRelativePath={handleCopyRelativePath}
+            onCopyBreadcrumbsPath={handleCopyBreadcrumbsPath}
+            onRevealInFileExplorer={handleRevealInFileExplorer}
+            onRevealInExplorerView={handleRevealInExplorerView}
+            onTogglePin={handleTogglePin}
+            isPinned={isPinned(contextMenu.file)}
+            onSplitRight={handleSplitRight}
+            onAddFileToChat={handleAddFileToChat}
+            onFindFileReferences={handleFindFileReferences}
+          />
+        )}
+
+        {pendingCloseFile && (
+          <ConfirmDialog
+            isOpen={true}
+            title="Unsaved Changes"
+            message={`"${pendingCloseFile.name}" has unsaved changes.\n\nAre you sure you want to close it?`}
+            confirmLabel="Close"
+            cancelLabel="Cancel"
+            destructive
+            onConfirm={confirmPendingClose}
+            onCancel={cancelPendingClose}
+          />
+        )}
+
+        {activeFile && !isDiffTab && !isWebViewTab && (
+          <Breadcrumbs
+            editor={editorRef.current}
+            workspaceName={workspaceName}
+            onFileNavigate={onFileNavigate}
+            onFolderNavigate={onFolderNavigate}
+            onSymbolNavigate={onSymbolNavigate}
+            className="flex-shrink-0"
+            fileTree={fileTree}
+          />
+        )}
+
+        <div 
+          className="flex-1 overflow-hidden"
+          style={{
+            position: 'relative',
+            pointerEvents: 'auto',
+            zIndex: 1
+          }}
+        >
+          {activeFile && (
+            isDiffTab ? (
+              <DiffTabContent payload={activeFile.diffPayload!} theme={monacoTheme} />
+            ) : activeFile.language === "search" ? (
+              <SearchEditor
+                searchTerm={(window as any).__searchTerm || ''}
+                replaceTerm={(window as any).__replaceTerm || ''}
+                includeGlob={(window as any).__includeGlob || ''}
+                excludeGlob={(window as any).__excludeGlob || ''}
+                caseSensitive={(window as any).__caseSensitive || false}
+                wholeWord={(window as any).__wholeWord || false}
+                useRegex={(window as any).__useRegex || false}
+                onClose={() => onCloseTab(activeFile.id)}
+                onFileSelect={onFileNavigate}
+                files={fileTree ? flattenFileTree(fileTree) : []}
+                fileContent={allOpenFiles.reduce((acc, f) => ({ ...acc, [f.path]: f.content }), {})}
+              />
+            ) : activeFile.language === "settings" ? (
+              <SettingsEditor onOpenJson={() => {
+                const event = new CustomEvent('openSettingsJson', {
+                  detail: {}
+                });
+                window.dispatchEvent(event);
+              }} />
+            ) : activeFile.language === "profiles" ? (
+              <ProfilesEditor />
+            ) : activeFile.language === "keyboard-shortcuts" ? (
+              <KeyboardShortcutsEditor onOpenJson={() => {
+                const event = new CustomEvent('editorTabRequest', {
+                  detail: { pageId: 'keybindings.json' }
+                });
+                window.dispatchEvent(event);
+              }} />
+            ) : activeFile.language === "settings-json" ? (
+              <SettingsJsonEditor />
+            ) : activeFile.language === "image" && activeFile.isImage ? (
+              <ImagePreview
+                filePath={activeFile.path}
+                fileName={activeFile.name}
+                imageSrc={activeFile.imageSrc || activeFile.content}
+                onClose={() => onCloseTab(activeFile.id)}
+              />
+            ) : activeFile.language === "webview" && activeFile.isWebview && activeFile.webviewUrl ? (
+              <WebView
+                url={activeFile.webviewUrl}
+                onClose={() => onCloseTab(activeFile.id)}
+                onOpenExternal={() => {
+                  const api = (window as any).electronAPI;
+                  if (api && api.openExternal) {
+                    api.openExternal(activeFile.webviewUrl);
+                  }
+                }}
+              />
+            ) : (
+              <Editor
+                height="100%"
+                path={activeFile.path}
+                language={activeFile.language}
+                defaultValue={activeFile.content}
+                onChange={handleEditorChange}
+                onMount={handleEditorMount}
+                theme={monacoTheme}
+                options={editorOptions}
+              />
+            )
+          )}
+        </div>
+      </div>
+    );
+  }
+);
+
+EditorPanel.displayName = 'EditorPanel';
+
+export default EditorPanel;
