@@ -33,30 +33,61 @@ const EolModal: React.FC<EolModalProps> = ({
   };
 
   return (
-    <div 
+    <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50"
       onClick={onClose}
     >
-      <div 
-        className="bg-[#252526] rounded-lg p-6 min-w-[350px] border border-[#3c3c3c] shadow-xl"
+      <div
+        className="rounded-lg p-6 min-w-[350px] shadow-xl"
+        style={{
+          backgroundColor: 'var(--vsc-menu-background, #252526)',
+          color: 'var(--vsc-menu-foreground, #cccccc)',
+          border: '1px solid var(--vsc-menu-border, #3c3c3c)',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 className="text-white text-sm font-medium mb-2">
+        <h3
+          className="text-sm font-medium mb-2"
+          style={{ color: 'var(--vsc-foreground, #ffffff)' }}
+        >
           Change Line Endings
         </h3>
-        <p className="text-[#cccccc] text-xs mb-4">
-          Current: <span className="text-[#4ec9b0] font-mono">{currentEol}</span>
+        <p className="text-xs mb-4" style={{ color: 'var(--vsc-menu-foreground, #cccccc)' }}>
+          Current:{' '}
+          <span
+            className="font-mono"
+            style={{ color: 'var(--vsc-accent-color, #4ec9b0)' }}
+          >
+            {currentEol}
+          </span>
         </p>
         <div className="space-y-2 mb-4">
           {options.map((opt) => (
             <button
               key={opt.value}
               onClick={() => setEol(opt.value)}
-              className={`w-full px-4 py-3 rounded text-sm text-left transition-colors ${
+              className="w-full px-4 py-3 rounded text-sm text-left transition-colors"
+              style={
                 eol === opt.value
-                  ? 'bg-[#0e639c] text-white'
-                  : 'text-[#cccccc] hover:bg-[#3c3c3c]'
-              }`}
+                  ? {
+                      backgroundColor: 'var(--vsc-accent-color, #0e639c)',
+                      color: 'var(--vsc-button-foreground, #ffffff)',
+                    }
+                  : {
+                      color: 'var(--vsc-menu-foreground, #cccccc)',
+                    }
+              }
+              onMouseEnter={(e) => {
+                if (eol !== opt.value) {
+                  e.currentTarget.style.backgroundColor =
+                    'var(--vsc-menu-selection-background, rgba(255,255,255,0.1))';
+                }
+              }}
+              onMouseLeave={(e) => {
+                if (eol !== opt.value) {
+                  e.currentTarget.style.backgroundColor = 'transparent';
+                }
+              }}
             >
               <div className="font-medium">{opt.label}</div>
               <div className="text-xs opacity-70">{opt.description}</div>
@@ -66,13 +97,18 @@ const EolModal: React.FC<EolModalProps> = ({
         <div className="flex justify-end gap-2">
           <button
             onClick={onClose}
-            className="px-4 py-2 text-sm text-[#cccccc] hover:bg-[#3c3c3c] rounded transition-colors"
+            className="px-4 py-2 text-sm rounded transition-colors"
+            style={{ color: 'var(--vsc-menu-foreground, #cccccc)' }}
           >
             Cancel
           </button>
           <button
             onClick={handleConfirm}
-            className="px-4 py-2 text-sm bg-[#0e639c] text-white hover:bg-[#1177bb] rounded transition-colors"
+            className="px-4 py-2 text-sm rounded transition-colors"
+            style={{
+              backgroundColor: 'var(--vsc-accent-color, #0e639c)',
+              color: 'var(--vsc-button-foreground, #ffffff)',
+            }}
           >
             Apply
           </button>

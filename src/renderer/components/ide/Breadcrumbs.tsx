@@ -1,5 +1,3 @@
-// src/renderer/components/ide/Breadcrumbs.tsx
-
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { ChevronRight, MoreHorizontal } from "lucide-react";
 import BreadcrumbItem from "./BreadcrumbItem";
@@ -241,21 +239,53 @@ const Breadcrumbs: React.FC<BreadcrumbsProps> = ({
     }
   }, [editor, onFileNavigate, onFolderNavigate, onSymbolNavigate]);
 
-  const handleDropdownClick = useCallback((item: BreadcrumbItemType) => {
+  // ============================================================
+  // FIX: this used to re-find the clicked DOM node via
+  // document.querySelector(`[data-item-id="${item.id}"]`) and, if
+  // that lookup failed (it often did — the same data-item-id is
+  // present on two nested elements, and this was only ever wired to
+  // a tiny hover-only caret button), silently fell back to:
+  //     x: window.innerWidth / 2 - 100
+  //     y: window.innerHeight / 2 - 100
+  // i.e. dead-center of the screen. That's the "opens in center" bug.
+  //
+  // Now the caller (BreadcrumbItem) hands us the exact anchorRect of
+  // whatever was actually clicked, so we just use it directly — no
+  // DOM re-querying, no center-of-screen fallback, always anchored
+  // right under the clicked breadcrumb segment (matches real VS Code).
+  // ============================================================
+  const handleDropdownClick = useCallback((item: BreadcrumbItemType, anchorRect?: DOMRect, clickPoint?: { x: number; y: number }) => {
     if (!item || !item.children || item.children.length === 0) return;
 
     const siblings = item.children;
-    const targetElement = document.querySelector(`[data-item-id="${item.id}"]`);
-    if (targetElement) {
-      const rect = targetElement.getBoundingClientRect();
+
+    // ============================================================
+    // FIX: prefer the raw click point over the element's
+    // getBoundingClientRect(). The rect-based math was landing the
+    // picker far from where the user actually clicked in practice
+    // (custom title bar / transformed ancestor / etc. can all throw
+    // rect math off), while clientX/clientY from the click event
+    // itself is always exactly where the cursor was. x still aligns
+    // to the item's left edge when we have it (keeps the neat
+    // left-aligned VS Code look); y comes from the click, offset down
+    // slightly so the popup doesn't sit directly under the pointer.
+    // ============================================================
+    if (clickPoint) {
       setDropdownPosition({
-        x: rect.left,
-        y: rect.bottom + 2,
+        x: anchorRect?.left ?? clickPoint.x,
+        y: clickPoint.y + 14,
+      });
+    } else if (anchorRect) {
+      setDropdownPosition({
+        x: anchorRect.left,
+        y: anchorRect.bottom + 2,
       });
     } else {
+      // Extremely defensive fallback only.
+      const barRect = containerRef.current?.getBoundingClientRect();
       setDropdownPosition({
-        x: window.innerWidth / 2 - 100,
-        y: window.innerHeight / 2 - 100,
+        x: barRect?.left ?? 16,
+        y: (barRect?.bottom ?? 32) + 2,
       });
     }
 
@@ -287,16 +317,25 @@ const Breadcrumbs: React.FC<BreadcrumbsProps> = ({
   }, []);
 
   const handlePathSegmentClick = useCallback(
-    (item: BreadcrumbItemType, anchorEl: HTMLElement) => {
+    (item: BreadcrumbItemType, anchorEl: HTMLElement, clickPoint?: { x: number; y: number }) => {
       const folderPath = resolveFolderPathForSegment(item);
       const children = findChildrenAtPath(fileTreeRef.current, folderPath);
       
       const entries = toPickerEntries(children);
 
+      // ============================================================
+      // FIX: same as the symbol dropdown — trust the raw click
+      // coordinates for the vertical position rather than the
+      // element's getBoundingClientRect(), which was landing this
+      // picker far below where the segment was actually clicked.
+      // x still aligns to the segment's left edge for the familiar
+      // left-aligned look; y comes straight from the click.
+      // ============================================================
       const rect = anchorEl.getBoundingClientRect();
+      const anchorY = clickPoint ? clickPoint.y + 14 : rect.bottom + 2;
       setPathPickerPosition({ 
         x: Math.min(rect.left, window.innerWidth - 320), 
-        y: Math.min(rect.bottom + 2, window.innerHeight - 300) 
+        y: Math.min(anchorY, window.innerHeight - 300) 
       });
       
       setPathPickerCurrentPath(item.type === "file" ? item.path || "" : item.path || "");
@@ -395,13 +434,15 @@ const Breadcrumbs: React.FC<BreadcrumbsProps> = ({
           <div className="flex items-center gap-0.5">
             <button
               className="p-0.5 rounded hover:bg-btn-hover transition-colors"
-              onClick={() => {
+              onClick={(e) => {
                 const allItems = state.items.slice(1, -3);
                 if (allItems.length > 0) {
-                  const rect = containerRef.current?.getBoundingClientRect();
+                  // Anchor to the "..." button itself, not the whole
+                  // breadcrumb bar — keeps it right near the cursor.
+                  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
                   setDropdownPosition({
-                    x: rect?.left || 0,
-                    y: (rect?.bottom || 0) + 2,
+                    x: rect.left,
+                    y: rect.bottom + 2,
                   });
                   setDropdownItems(allItems);
                   setShowDropdown(true);

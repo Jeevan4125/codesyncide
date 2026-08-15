@@ -32,12 +32,17 @@ interface QuickOpenProps {
   onGoToSymbol?: (symbol: string) => void;
   onGoToLine?: (line: number) => void;
   onRunCommand?: (command: string) => void;
-  onOpenSearch?: () => void; // Add this for search functionality
+  onOpenSearch?: () => void;
   files?: Array<{ id: string; name: string; path: string; type: 'file' | 'folder' }>;
   recentFiles?: Array<{ id: string; name: string; path: string }>;
   symbols?: Array<{ name: string; type: string; file: string }>;
   commands?: Array<{ label: string; shortcut?: string; action?: () => void }>;
 }
+
+const SELECTED_ROW_BG = 'var(--vsc-quick-input-list-focus-background, #B8B8B8)';
+const SELECTED_ROW_TEXT = 'var(--vsc-quick-input-list-focus-foreground, #1a1a1a)';
+const SELECTED_ROW_TEXT_MUTED = 'var(--vsc-quick-input-list-focus-foreground, #333333)';
+const SELECTED_ROW_BADGE_BG = 'var(--vsc-menu-selection-background, rgba(0,0,0,0.12))';
 
 const QuickOpen: React.FC<QuickOpenProps> = ({
   isOpen,
@@ -62,7 +67,6 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
   const resultsRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Focus input when opened
   useEffect(() => {
     if (isOpen) {
       setTimeout(() => inputRef.current?.focus(), 50);
@@ -72,7 +76,6 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
     }
   }, [isOpen]);
 
-  // Close on Escape
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isOpen) {
@@ -83,7 +86,6 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
     return () => window.removeEventListener('keydown', handleEscape);
   }, [isOpen, onClose]);
 
-  // Handle click outside
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
@@ -96,7 +98,6 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isOpen, onClose]);
 
-  // Parse query to determine mode
   const parseQuery = useCallback((value: string) => {
     const trimmed = value.trim();
 
@@ -118,7 +119,6 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
     return { mode: 'file' as const, query: trimmed };
   }, []);
 
-  // Search files
   const searchFiles = useCallback(
     (searchQuery: string): QuickOpenResult[] => {
       if (!searchQuery || searchQuery.length < 1) return [];
@@ -171,7 +171,6 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
     [files, onOpenFile]
   );
 
-  // Search symbols
   const searchSymbols = useCallback(
     (searchQuery: string): QuickOpenResult[] => {
       if (!searchQuery || searchQuery.length < 1) return [];
@@ -217,7 +216,6 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
     [symbols, onGoToSymbol]
   );
 
-  // Search commands
   const searchCommands = useCallback(
     (searchQuery: string): QuickOpenResult[] => {
       if (!searchQuery || searchQuery.length < 1) return [];
@@ -244,7 +242,7 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
               { label: 'Step Over', shortcut: 'F10' },
               { label: 'Step Into', shortcut: 'F11' },
               { label: 'Step Out', shortcut: 'Shift+F11' },
-              { label: 'Search', shortcut: 'Ctrl+Shift+F', action: () => onOpenSearch?.() }, // Add Search command
+              { label: 'Search', shortcut: 'Ctrl+Shift+F', action: () => onOpenSearch?.() },
             ];
 
       allCommands.forEach((cmd) => {
@@ -275,25 +273,24 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
   );
 
   // Get recent files
+  // Only ever shows files the user has actually opened in an editor tab
+  // (recentFiles), never a slice of the file/folder tree. Folders can't be
+  // "reopened" like a file, so they must never appear here — this mirrors
+  // real VS Code's "Recently Opened" list, which stays empty until there's
+  // real open-file history, and is populated/ordered by the parent
+  // (most-recently-opened first) via the recentFiles prop.
   const getRecentFiles = useCallback((): QuickOpenResult[] => {
-    const recent =
-      recentFiles.length > 0
-        ? recentFiles
-        : files.slice(0, 5).map((f) => ({
-            id: f.id,
-            name: f.name,
-            path: f.path,
-          }));
-
-    return recent.map((file, index) => ({
-      id: `recent-${file.id || file.path || index}`,
-      label: file.name || file.path.split('/').pop() || 'Untitled',
-      description: file.path || '',
-      icon: <Clock size={14} className="text-gray-400" />,
-      type: 'recent',
-      action: () => onOpenFile?.(file.path),
-    }));
-  }, [recentFiles, files, onOpenFile]);
+    return recentFiles
+      .filter((file) => !!file.path)
+      .map((file, index) => ({
+        id: `recent-${file.id || file.path || index}`,
+        label: file.name || file.path.split('/').pop() || 'Untitled',
+        description: file.path || '',
+        icon: <Clock size={14} className="text-gray-400" />,
+        type: 'recent',
+        action: () => onOpenFile?.(file.path),
+      }));
+  }, [recentFiles, onOpenFile]);
 
   // Update results when query changes
   useEffect(() => {
@@ -425,7 +422,6 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
     onGoToLine,
   ]);
 
-  // Scroll selected item into view
   useEffect(() => {
     if (selectedIndex >= 0 && resultsRef.current) {
       const items = resultsRef.current.querySelectorAll('.quick-open-item');
@@ -435,7 +431,6 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
     }
   }, [selectedIndex]);
 
-  // Handle keyboard navigation
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -471,7 +466,6 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
     }
   };
 
-  // Get placeholder text
   const getPlaceholder = () => {
     if (mode === 'line') return 'Enter line number...';
     if (mode === 'symbol') return 'Search symbols...';
@@ -479,7 +473,6 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
     return 'Search files by name (append : for line, @ for symbol, > for command)';
   };
 
-  // Get mode indicator
   const getModeIndicator = () => {
     if (mode === 'line') return 'Go to line';
     if (mode === 'symbol') return 'Symbols';
@@ -495,7 +488,6 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
         ref={containerRef}
         className="w-full max-w-2xl mx-4 bg-sidebar border border-border rounded-lg shadow-2xl overflow-hidden animate-in slide-in-from-top-4 duration-200"
       >
-        {/* Header with search input - smaller padding */}
         <div className="flex items-center gap-2 px-3 py-2 border-b border-border">
           <Search size={15} className="text-secondary flex-shrink-0" />
           <input
@@ -522,7 +514,6 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
           </div>
         </div>
 
-        {/* Results - smaller padding and font */}
         <div ref={resultsRef} className="max-h-[50vh] overflow-y-auto">
           {results.length > 0 ? (
             <div className="py-1">
@@ -562,31 +553,51 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
                 return (
                   <div
                     key={result.id}
-                    className={`quick-open-item flex items-center gap-2.5 px-3 py-1.5 cursor-pointer transition-colors duration-100 ${
-                      isSelected ? 'bg-accent' : 'hover:bg-card'
-                    }`}
+                    className="quick-open-item flex items-center gap-2.5 px-3 py-1.5 cursor-pointer transition-colors duration-100"
+                    style={
+                      isSelected
+                        ? { backgroundColor: SELECTED_ROW_BG }
+                        : undefined
+                    }
+                    onMouseEnter={(e) => {
+                      setSelectedIndex(index);
+                    }}
                     onClick={() => {
                       if (result.action) {
                         result.action();
                         onClose();
                       }
                     }}
-                    onMouseEnter={() => setSelectedIndex(index)}
                   >
                     <span
-                      className={`flex-shrink-0 ${isSelected ? 'text-white' : 'text-secondary'}`}
+                      className="flex-shrink-0"
+                      style={
+                        isSelected
+                          ? { color: SELECTED_ROW_TEXT }
+                          : undefined
+                      }
                     >
                       {result.icon || <File size={14} className="text-blue-400" />}
                     </span>
                     <div className="flex-1 min-w-0">
                       <div
-                        className={`text-xs truncate font-medium ${isSelected ? 'text-white' : 'text-primary'}`}
+                        className="text-xs truncate font-medium"
+                        style={
+                          isSelected
+                            ? { color: SELECTED_ROW_TEXT }
+                            : undefined
+                        }
                       >
                         {result.label}
                       </div>
                       {result.description && (
                         <div
-                          className={`text-[10px] truncate ${isSelected ? 'text-accent' : 'text-secondary'}`}
+                          className="text-[10px] truncate"
+                          style={
+                            isSelected
+                              ? { color: SELECTED_ROW_TEXT_MUTED }
+                              : undefined
+                          }
                         >
                           {result.description}
                         </div>
@@ -594,18 +605,30 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
                     </div>
                     {result.detail && (
                       <span
-                        className={`text-[9px] px-1.5 py-0.5 rounded flex-shrink-0 ${
-                          isSelected ? 'bg-accent/30 text-accent' : 'bg-card text-secondary'
-                        }`}
+                        className="text-[9px] px-1.5 py-0.5 rounded flex-shrink-0"
+                        style={
+                          isSelected
+                            ? {
+                                backgroundColor: SELECTED_ROW_BADGE_BG,
+                                color: SELECTED_ROW_TEXT,
+                              }
+                            : undefined
+                        }
                       >
                         {result.detail}
                       </span>
                     )}
                     {result.type && result.type !== 'file' && result.type !== 'recent' && (
                       <span
-                        className={`text-[9px] px-1.5 py-0.5 rounded flex-shrink-0 ${
-                          isSelected ? 'bg-accent/30 text-accent' : 'bg-card text-secondary'
-                        }`}
+                        className="text-[9px] px-1.5 py-0.5 rounded flex-shrink-0"
+                        style={
+                          isSelected
+                            ? {
+                                backgroundColor: SELECTED_ROW_BADGE_BG,
+                                color: SELECTED_ROW_TEXT,
+                              }
+                            : undefined
+                        }
                       >
                         {result.type}
                       </span>
@@ -625,7 +648,6 @@ const QuickOpen: React.FC<QuickOpenProps> = ({
           )}
         </div>
 
-        {/* Footer with shortcuts - smaller */}
         <div className="border-t border-border px-3 py-1.5 flex items-center justify-between text-[9px] text-secondary">
           <div className="flex items-center gap-3">
             <span>

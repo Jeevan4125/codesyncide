@@ -1,5 +1,3 @@
-// src/renderer/components/ide/BreadcrumbItem.tsx
-
 import React, { useRef, useState } from "react";
 import {
   ChevronRight,
@@ -27,9 +25,19 @@ interface BreadcrumbItemProps {
   isActive: boolean;
   isLast: boolean;
   onClick: (item: BreadcrumbItemType) => void;
-  onDropdownClick?: (item: BreadcrumbItemType) => void;
+  // ============================================================
+  // FIX: onDropdownClick now receives the anchor DOMRect directly
+  // (the bounding box of whichever element was actually clicked),
+  // instead of the parent having to go re-find the element later via
+  // document.querySelector('[data-item-id=...]'). That query was
+  // unreliable (same data-item-id exists on two nested elements, and
+  // it silently fell back to screen-center when it didn't match),
+  // which is why the dropdown/picker was opening in the middle of the
+  // screen instead of right where you clicked.
+  // ============================================================
+  onDropdownClick?: (item: BreadcrumbItemType, anchorRect: DOMRect, clickPoint: { x: number; y: number }) => void;
   hasDropdown?: boolean;
-  onPathSegmentClick?: (item: BreadcrumbItemType, anchorEl: HTMLElement) => void;
+  onPathSegmentClick?: (item: BreadcrumbItemType, anchorEl: HTMLElement, clickPoint: { x: number; y: number }) => void;
 }
 
 const BreadcrumbItem: React.FC<BreadcrumbItemProps> = ({
@@ -111,13 +119,37 @@ const BreadcrumbItem: React.FC<BreadcrumbItemProps> = ({
     }
   };
 
+  // ============================================================
+  // FIX: clicking a breadcrumb segment that has sibling/child entries
+  // to pick from now opens the dropdown right there (anchored to this
+  // item's own rect) — matching real VS Code, where clicking ANY
+  // breadcrumb segment (not just a hidden hover-only caret) opens its
+  // picker. Path segments (workspace/folder/file) keep going through
+  // onPathSegmentClick, which already opens BreadcrumbPathPicker
+  // anchored correctly. Only when there's genuinely nothing to pick
+  // from do we fall back to the plain "navigate" click.
+  // ============================================================
   const handleClick = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    console.log("BreadcrumbItem: Clicked", item);
+
+    // ============================================================
+    // FIX: also capture the raw click coordinates (clientX/clientY)
+    // and pass them along as `clickPoint`. This survives even if
+    // getBoundingClientRect() on the element ends up disagreeing with
+    // where the user actually clicked (e.g. due to a custom title bar,
+    // a scaled/transformed ancestor, or virtualization) — the click
+    // event's own coordinates are always exactly where the cursor was.
+    // ============================================================
+    const clickPoint = { x: e.clientX, y: e.clientY };
 
     if (isPathSegment && onPathSegmentClick && itemRef.current) {
-      onPathSegmentClick(item, itemRef.current);
+      onPathSegmentClick(item, itemRef.current, clickPoint);
+      return;
+    }
+
+    if (!isPathSegment && hasDropdown && onDropdownClick && itemRef.current) {
+      onDropdownClick(item, itemRef.current.getBoundingClientRect(), clickPoint);
       return;
     }
 
@@ -127,8 +159,12 @@ const BreadcrumbItem: React.FC<BreadcrumbItemProps> = ({
   const handleDropdownClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
-    console.log("BreadcrumbItem: Dropdown clicked", item);
-    onDropdownClick?.(item);
+    // Anchor to the caret button itself if present, otherwise the item.
+    const anchorEl = (e.currentTarget as HTMLElement) || itemRef.current;
+    const clickPoint = { x: e.clientX, y: e.clientY };
+    if (anchorEl) {
+      onDropdownClick?.(item, anchorEl.getBoundingClientRect(), clickPoint);
+    }
   };
 
   const handleMouseEnter = () => {

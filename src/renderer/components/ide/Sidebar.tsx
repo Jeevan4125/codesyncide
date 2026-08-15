@@ -432,13 +432,42 @@ const Sidebar: React.FC<SidebarProps> = ({
     e.preventDefault();
   }, []);
 
+  // ============================================================
+  // FIX: dragging the resize handle used to hard-clamp at a 170px
+  // minimum (`newWidth >= 170 && newWidth <= 500`), so once you
+  // dragged past that point nothing happened — the panel just sat
+  // stuck at 170px, which felt like the drag was "limited"/broken.
+  //
+  // VS Code's actual behavior: if you keep dragging the handle past
+  // the minimum width toward the activity bar, the sidebar closes
+  // entirely. This replicates that — once the pointer crosses
+  // CLOSE_DRAG_THRESHOLD (measured the same way as newWidth, i.e.
+  // distance from the activity bar), we close the sidebar via
+  // onToggle() and reset panelWidth back to a sane default so the
+  // next time it's reopened it isn't stuck tiny.
+  // ============================================================
   useEffect(() => {
+    const MIN_PANEL_WIDTH = 170;
+    const MAX_PANEL_WIDTH = 500;
+    const CLOSE_DRAG_THRESHOLD = 80; // px from the activity bar — drag past this to close
+    const DEFAULT_PANEL_WIDTH = 240;
+
     const handleMouseMove = (e: MouseEvent) => {
       if (!isResizing) return;
       const newWidth = e.clientX - 48;
-      if (newWidth >= 170 && newWidth <= 500) {
-        setPanelWidth(newWidth);
+
+      if (newWidth < CLOSE_DRAG_THRESHOLD) {
+        // Dragged far enough toward/past the activity bar — close the sidebar.
+        setIsResizing(false);
+        if (isOpen) {
+          onToggle();
+        }
+        setPanelWidth(DEFAULT_PANEL_WIDTH);
+        return;
       }
+
+      const clamped = Math.min(Math.max(newWidth, MIN_PANEL_WIDTH), MAX_PANEL_WIDTH);
+      setPanelWidth(clamped);
     };
     const handleMouseUp = () => setIsResizing(false);
 
@@ -454,7 +483,7 @@ const Sidebar: React.FC<SidebarProps> = ({
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
     };
-  }, [isResizing]);
+  }, [isResizing, isOpen, onToggle]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -555,9 +584,45 @@ const Sidebar: React.FC<SidebarProps> = ({
   const isOwner = getCurrentUserRole() === "owner";
   const currentUserId = user?.id;
 
+  // ============================================================
+  // FIX: this is now a REAL toggle.
+  //
+  // Previously this function only ever called setActiveTab(...) —
+  // it never touched `isOpen` (which lives in the parent via
+  // isSidebarOpen/onToggle). That meant once the panel was opened it
+  // could never be closed again by clicking an activity-bar icon;
+  // clicking the same icon repeatedly just kept re-selecting the same
+  // tab with no visible effect, and clicking a different icon always
+  // just switched content but never opened/closed anything itself.
+  //
+  // New behavior (matches VS Code):
+  //   - Clicking the tab that is ALREADY active while the panel is
+  //     OPEN closes the panel (calls onToggle()).
+  //   - Clicking any tab while the panel is CLOSED opens the panel
+  //     and switches to that tab.
+  //   - Clicking a DIFFERENT tab while the panel is already open just
+  //     switches tabs (keeps it open) — this matches VS Code too.
+  // ============================================================
   const handleTabClick = (tabId: SidebarTab) => {
+    const isSameTabAlreadyOpen = activeTab === tabId && isOpen;
+
+    if (isSameTabAlreadyOpen) {
+      // Closing: same icon clicked again while its panel is showing.
+      if (tabId === "search" && onToggleSearchPanel) {
+        onToggleSearchPanel(false);
+      }
+      onToggle();
+      return;
+    }
+
     setActiveTab(tabId);
     onTabChange?.(tabId);
+
+    // Panel was closed (or we're switching tabs while closed) — open it.
+    if (!isOpen) {
+      onToggle();
+    }
+
     if (tabId === "collaboration" && onCollaborationClick) {
       onCollaborationClick();
     }
@@ -687,7 +752,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         <div className="flex-1 flex flex-col items-center gap-1">
           {mainTabs.map((tab) => {
             const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
+            const isActive = activeTab === tab.id && isOpen;
             const isDragging = draggedTab === tab.id;
             const isDragOver = dragOverTab === tab.id && draggedTab !== tab.id;
             return (
@@ -746,11 +811,16 @@ const Sidebar: React.FC<SidebarProps> = ({
         <div className="flex flex-col items-center gap-1 pt-2 w-full">
           <button
             onClick={() => {
+              if (activeTab === "settings" && isOpen) {
+                onToggle();
+                return;
+              }
               setActiveTab("settings");
               onTabChange?.("settings");
+              if (!isOpen) onToggle();
             }}
             className={`relative p-1 rounded transition-all duration-150 w-full flex items-center justify-center group ${
-              activeTab === "settings" ? "text-[var(--vsc-activityBar-foreground)]" : "text-[var(--vsc-activityBar-inactiveForeground)] hover:text-[var(--vsc-activityBar-foreground)]"
+              activeTab === "settings" && isOpen ? "text-[var(--vsc-activityBar-foreground)]" : "text-[var(--vsc-activityBar-inactiveForeground)] hover:text-[var(--vsc-activityBar-foreground)]"
             }`}
             title={getUserDisplayName()}
           >
@@ -763,7 +833,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                 {getUserInitials()}
               </span>
             </div>
-            {activeTab === "settings" && (
+            {activeTab === "settings" && isOpen && (
               <span className="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-5 bg-[var(--vsc-activityBar-activeBorder)] rounded-r" />
             )}
           </button>
@@ -774,17 +844,22 @@ const Sidebar: React.FC<SidebarProps> = ({
                 const rect = e.currentTarget.getBoundingClientRect();
                 onOpenManageMenu({ x: rect.right + 4, y: rect.top });
               } else {
+                if (activeTab === "settings" && isOpen) {
+                  onToggle();
+                  return;
+                }
                 setActiveTab("settings");
                 onTabChange?.("settings");
+                if (!isOpen) onToggle();
               }
             }}
             className={`relative p-2 rounded transition-all duration-150 w-full flex items-center justify-center group ${
-              activeTab === "settings" ? "text-[var(--vsc-activityBar-foreground)]" : "text-[var(--vsc-activityBar-inactiveForeground)] hover:text-[var(--vsc-activityBar-foreground)]"
+              activeTab === "settings" && isOpen ? "text-[var(--vsc-activityBar-foreground)]" : "text-[var(--vsc-activityBar-inactiveForeground)] hover:text-[var(--vsc-activityBar-foreground)]"
             }`}
             title="Manage"
           >
             <Settings size={20} />
-            {activeTab === "settings" && (
+            {activeTab === "settings" && isOpen && (
               <span className="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-5 bg-[var(--vsc-activityBar-activeBorder)] rounded-r" />
             )}
           </button>

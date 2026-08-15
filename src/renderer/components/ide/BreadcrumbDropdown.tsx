@@ -109,8 +109,15 @@ const BreadcrumbDropdown: React.FC<BreadcrumbDropdownProps> = ({
       ref={dropdownRef}
       className="fixed min-w-[200px] max-w-[300px] max-h-[300px] bg-[#1e1e1e] border border-[#3a3d3e] rounded-md shadow-lg z-50 py-1 overflow-y-auto"
       style={{
-        left: Math.min(position.x, window.innerWidth - 320),
-        top: Math.min(position.y, window.innerHeight - 320),
+        // ============================================================
+        // FIX: clamp on BOTH ends (min 8px, max viewport-320). Before,
+        // this only clamped the max side, so a `position` that came in
+        // slightly negative (or a dropdown opened very close to the
+        // top/left edge) could render partially off-screen. Same
+        // clamping style as BreadcrumbPathPicker for consistency.
+        // ============================================================
+        left: Math.max(8, Math.min(position.x, window.innerWidth - 320)),
+        top: Math.max(8, Math.min(position.y, window.innerHeight - 320)),
       }}
       tabIndex={0}
     >

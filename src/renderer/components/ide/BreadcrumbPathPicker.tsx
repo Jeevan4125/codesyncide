@@ -1,6 +1,5 @@
-// src/renderer/components/ide/EditorManager/BreadcrumbPathPicker.tsx
-
 import React, { useState, useRef, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { ChevronRight, Folder, File as FileIcon, FileJson, FileCode, FileText, FileImage } from "lucide-react";
 
 // A single filesystem entry shown in the picker (folder or file)
@@ -24,17 +23,23 @@ interface BreadcrumbPathPickerProps {
 
 const getEntryIcon = (entry: PathPickerEntry) => {
   if (entry.type === "folder") {
-    return <Folder size={15} className="flex-shrink-0 text-[#c09553]" />;
+    return (
+      <Folder
+        size={15}
+        className="flex-shrink-0"
+        style={{ color: "var(--vsc-folder-closed, #c09553)" }}
+      />
+    );
   }
-  
+
   const ext = entry.name.split(".").pop()?.toLowerCase() || "";
   const imageExtensions = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif'];
-  
+
   // Check if it's an image file
   if (imageExtensions.includes(ext)) {
     return <FileImage size={15} className="flex-shrink-0 text-blue-400" />;
   }
-  
+
   if (["json"].includes(ext)) {
     return <FileJson size={15} className="flex-shrink-0 text-yellow-500" />;
   }
@@ -42,9 +47,21 @@ const getEntryIcon = (entry: PathPickerEntry) => {
     return <FileCode size={15} className="flex-shrink-0 text-blue-400" />;
   }
   if (["md", "txt"].includes(ext)) {
-    return <FileText size={15} className="flex-shrink-0 text-secondary/60" />;
+    return (
+      <FileText
+        size={15}
+        className="flex-shrink-0"
+        style={{ color: "var(--vsc-description-foreground)" }}
+      />
+    );
   }
-  return <FileIcon size={15} className="flex-shrink-0 text-secondary/60" />;
+  return (
+    <FileIcon
+      size={15}
+      className="flex-shrink-0"
+      style={{ color: "var(--vsc-description-foreground)" }}
+    />
+  );
 };
 
 const BreadcrumbPathPicker: React.FC<BreadcrumbPathPickerProps> = ({
@@ -191,35 +208,56 @@ const BreadcrumbPathPicker: React.FC<BreadcrumbPathPickerProps> = ({
   const clampedLeft = Math.max(8, Math.min(position.x, window.innerWidth - 320));
   const clampedTop = Math.max(8, Math.min(position.y, window.innerHeight - 400));
 
-  // Check if an entry is a folder
-  const isFolder = (entry: PathPickerEntry) => entry.type === "folder";
-
-  return (
+  const content = (
     <div
       ref={pickerRef}
-      className="fixed bg-[#1e1e1e] border border-[#3a3d3e] rounded-md shadow-2xl z-50 overflow-hidden"
+      className="fixed rounded-md shadow-2xl z-50 overflow-hidden"
       style={{
         left: clampedLeft,
         top: clampedTop,
         width: 300,
         maxHeight: 400,
         minHeight: 100,
+        backgroundColor: "var(--vsc-menu-background, var(--vsc-side-bar-background))",
+        border: "1px solid var(--vsc-side-bar-border)",
+        color: "var(--vsc-foreground)",
       }}
     >
       {/* Breadcrumb header - shows current folder path */}
       {breadcrumbPath.length > 0 && (
-        <div className="flex items-center gap-1 px-3 py-1.5 border-b border-[#2a2d2e] bg-[#252526]">
+        <div
+          className="flex items-center gap-1 px-3 py-1.5"
+          style={{
+            borderBottom: "1px solid var(--vsc-side-bar-border)",
+            backgroundColor: "var(--vsc-side-bar-section-header-background)",
+          }}
+        >
           <button
             onClick={handleGoUp}
-            className="p-1 rounded hover:bg-[#2a2d2e] text-secondary/60 hover:text-primary transition-colors"
+            className="p-1 rounded transition-colors"
+            style={{ color: "var(--vsc-description-foreground)" }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.backgroundColor = "var(--vsc-quick-input-list-focus-background)";
+              e.currentTarget.style.color = "var(--vsc-foreground)";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = "transparent";
+              e.currentTarget.style.color = "var(--vsc-description-foreground)";
+            }}
             title="Go up"
           >
             <ChevronRight size={14} className="rotate-180" />
           </button>
-          <span className="text-[11px] text-secondary/70 truncate flex-1">
+          <span
+            className="text-[11px] truncate flex-1"
+            style={{ color: "var(--vsc-description-foreground)" }}
+          >
             {breadcrumbPath.join(" / ")}
           </span>
-          <span className="text-[10px] text-secondary/40">
+          <span
+            className="text-[10px]"
+            style={{ color: "var(--vsc-description-foreground)", opacity: 0.6 }}
+          >
             {currentEntries.length} items
           </span>
         </div>
@@ -228,7 +266,14 @@ const BreadcrumbPathPicker: React.FC<BreadcrumbPathPickerProps> = ({
       {/* Loading state */}
       {isLoading && (
         <div className="flex items-center justify-center py-8">
-          <div className="w-4 h-4 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
+          <div
+            className="w-4 h-4 rounded-full animate-spin"
+            style={{
+              border: "2px solid var(--vsc-accent-color)",
+              borderTopColor: "transparent",
+              opacity: 0.6,
+            }}
+          />
         </div>
       )}
 
@@ -240,7 +285,10 @@ const BreadcrumbPathPicker: React.FC<BreadcrumbPathPickerProps> = ({
           style={{ scrollbarWidth: "thin" }}
         >
           {currentEntries.length === 0 ? (
-            <div className="px-3 py-4 text-xs text-secondary/40 text-center">
+            <div
+              className="px-3 py-4 text-xs text-center"
+              style={{ color: "var(--vsc-description-foreground)", opacity: 0.6 }}
+            >
               Empty folder
             </div>
           ) : (
@@ -258,24 +306,53 @@ const BreadcrumbPathPicker: React.FC<BreadcrumbPathPickerProps> = ({
                 return (
                   <button
                     key={entry.id}
-                    className={`flex items-center gap-2 w-full px-3 py-1.5 text-[13px] text-left transition-colors duration-100 ${
-                      isSelected
-                        ? "bg-[#04395e] text-white"
+                    className="flex items-center gap-2 w-full px-3 py-1.5 text-[13px] text-left transition-colors duration-100"
+                    style={{
+                      backgroundColor: isSelected
+                        ? "var(--vsc-menu-selection-background)"
                         : isHighlighted
-                        ? "bg-[#2a2d2e] text-primary"
-                        : "text-secondary hover:bg-[#2a2d2e] hover:text-primary"
-                    }`}
+                        ? "var(--vsc-quick-input-list-focus-background)"
+                        : "transparent",
+                      color: isSelected
+                        ? "var(--vsc-menu-selection-foreground)"
+                        : isHighlighted
+                        ? "var(--vsc-foreground)"
+                        : "var(--vsc-description-foreground)",
+                    }}
                     onClick={() => handleItemClick(entry)}
-                    onMouseEnter={() => setSelectedIndex(index)}
+                    onMouseEnter={(e) => {
+                      setSelectedIndex(index);
+                      if (!isSelected) {
+                        e.currentTarget.style.backgroundColor = "var(--vsc-quick-input-list-focus-background)";
+                        e.currentTarget.style.color = "var(--vsc-foreground)";
+                      }
+                    }}
+                    onMouseLeave={(e) => {
+                      if (index !== selectedIndex) {
+                        e.currentTarget.style.backgroundColor = isHighlighted
+                          ? "var(--vsc-quick-input-list-focus-background)"
+                          : "transparent";
+                        e.currentTarget.style.color = isHighlighted
+                          ? "var(--vsc-foreground)"
+                          : "var(--vsc-description-foreground)";
+                      }
+                    }}
                     title={entry.path}
                   >
                     {getEntryIcon(entry)}
                     <span className="truncate flex-1">{entry.name}</span>
                     {entry.hasGitChange && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-secondary/50 flex-shrink-0" />
+                      <span
+                        className="w-1.5 h-1.5 rounded-full flex-shrink-0"
+                        style={{ backgroundColor: "var(--vsc-description-foreground)", opacity: 0.6 }}
+                      />
                     )}
                     {entry.type === "folder" && (
-                      <ChevronRight size={13} className="text-secondary/40 flex-shrink-0" />
+                      <ChevronRight
+                        size={13}
+                        className="flex-shrink-0"
+                        style={{ color: "var(--vsc-description-foreground)", opacity: 0.5 }}
+                      />
                     )}
                   </button>
                 );
@@ -286,7 +363,14 @@ const BreadcrumbPathPicker: React.FC<BreadcrumbPathPickerProps> = ({
 
       {/* Footer with item count */}
       {!isLoading && currentEntries.length > 0 && (
-        <div className="px-3 py-1 border-t border-[#2a2d2e] text-[10px] text-secondary/40 flex justify-between">
+        <div
+          className="px-3 py-1 text-[10px] flex justify-between"
+          style={{
+            borderTop: "1px solid var(--vsc-side-bar-border)",
+            color: "var(--vsc-description-foreground)",
+            opacity: 0.6,
+          }}
+        >
           <span>
             {currentEntries.filter((e) => e.type === "folder").length} folders
           </span>
@@ -297,6 +381,21 @@ const BreadcrumbPathPicker: React.FC<BreadcrumbPathPickerProps> = ({
       )}
     </div>
   );
+
+  // ============================================================
+  // FIX: portal straight into document.body. If any ancestor in the
+  // app's component tree has a CSS `transform` on it (very common in
+  // Electron shells with a custom title bar or GPU-accelerated
+  // panels), that ancestor becomes the containing block for
+  // `position: fixed` descendants per the CSS spec — so even correct
+  // clientX/clientY-based coordinates render in the wrong spot,
+  // offset by wherever that transformed ancestor sits. Rendering into
+  // document.body via a portal escapes that entirely: this element is
+  // now a direct child of <body>, so `position: fixed` is guaranteed
+  // to be relative to the real viewport, matching where the user
+  // actually clicked.
+  // ============================================================
+  return createPortal(content, document.body);
 };
 
 export default BreadcrumbPathPicker;

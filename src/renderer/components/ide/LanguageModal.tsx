@@ -16,7 +16,7 @@ const LanguageModal: React.FC<LanguageModalProps> = ({
 }) => {
   const [language, setLanguage] = useState(currentLanguage);
   const [searchTerm, setSearchTerm] = useState('');
-  
+
   const languages = [
     'plaintext',
     'javascript',
@@ -48,7 +48,7 @@ const LanguageModal: React.FC<LanguageModalProps> = ({
     'graphql',
   ];
 
-  const filteredLanguages = languages.filter(lang => 
+  const filteredLanguages = languages.filter((lang) =>
     lang.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
@@ -73,26 +73,45 @@ const LanguageModal: React.FC<LanguageModalProps> = ({
   };
 
   return (
-    <div 
+    <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50"
       onClick={onClose}
     >
-      <div 
-        className="bg-[#252526] rounded-lg p-6 min-w-[400px] max-w-[500px] border border-[#3c3c3c] shadow-xl max-h-[80vh] flex flex-col"
+      <div
+        className="rounded-lg p-6 min-w-[400px] max-w-[500px] shadow-xl max-h-[80vh] flex flex-col"
+        style={{
+          backgroundColor: 'var(--vsc-menu-background, #252526)',
+          color: 'var(--vsc-menu-foreground, #cccccc)',
+          border: '1px solid var(--vsc-menu-border, #3c3c3c)',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 className="text-white text-sm font-medium mb-2">
+        <h3
+          className="text-sm font-medium mb-2"
+          style={{ color: 'var(--vsc-foreground, #ffffff)' }}
+        >
           Change Language Mode
         </h3>
-        <p className="text-[#cccccc] text-xs mb-3">
-          Current: <span className="text-[#4ec9b0] font-mono">{currentLanguage}</span>
+        <p className="text-xs mb-3" style={{ color: 'var(--vsc-menu-foreground, #cccccc)' }}>
+          Current:{' '}
+          <span
+            className="font-mono"
+            style={{ color: 'var(--vsc-accent-color, #4ec9b0)' }}
+          >
+            {currentLanguage}
+          </span>
         </p>
         <input
           type="text"
           placeholder="Search languages..."
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
-          className="bg-[#3c3c3c] text-white text-sm px-3 py-2 rounded border border-[#4c4c4c] mb-3 focus:outline-none focus:border-[#0e639c]"
+          className="text-sm px-3 py-2 rounded mb-3 outline-none"
+          style={{
+            backgroundColor: 'var(--vsc-input-background, #3c3c3c)',
+            color: 'var(--vsc-input-foreground, #ffffff)',
+            border: '1px solid var(--vsc-input-border, #4c4c4c)',
+          }}
           autoFocus
         />
         <div className="flex-1 overflow-y-auto max-h-[300px]">
@@ -101,32 +120,60 @@ const LanguageModal: React.FC<LanguageModalProps> = ({
               <button
                 key={lang}
                 onClick={() => handleSelectLanguage(lang)}
-                className={`px-3 py-1.5 rounded text-xs text-left transition-colors ${
+                className="px-3 py-1.5 rounded text-xs text-left transition-colors"
+                style={
                   language === lang
-                    ? 'bg-[#0e639c] text-white'
-                    : 'text-[#cccccc] hover:bg-[#3c3c3c]'
-                }`}
+                    ? {
+                        backgroundColor: 'var(--vsc-accent-color, #0e639c)',
+                        color: 'var(--vsc-button-foreground, #ffffff)',
+                      }
+                    : {
+                        color: 'var(--vsc-menu-foreground, #cccccc)',
+                      }
+                }
+                onMouseEnter={(e) => {
+                  if (language !== lang) {
+                    e.currentTarget.style.backgroundColor =
+                      'var(--vsc-menu-selection-background, rgba(255,255,255,0.1))';
+                  }
+                }}
+                onMouseLeave={(e) => {
+                  if (language !== lang) {
+                    e.currentTarget.style.backgroundColor = 'transparent';
+                  }
+                }}
               >
                 {lang}
               </button>
             ))}
           </div>
           {filteredLanguages.length === 0 && (
-            <p className="text-[#cccccc] text-xs text-center py-4">
+            <p
+              className="text-xs text-center py-4"
+              style={{ color: 'var(--vsc-description-foreground, #cccccc)' }}
+            >
               No languages found
             </p>
           )}
         </div>
-        <div className="flex justify-end gap-2 mt-3 pt-3 border-t border-[#3c3c3c]">
+        <div
+          className="flex justify-end gap-2 mt-3 pt-3"
+          style={{ borderTop: '1px solid var(--vsc-menu-border, #3c3c3c)' }}
+        >
           <button
             onClick={onClose}
-            className="px-4 py-2 text-sm text-[#cccccc] hover:bg-[#3c3c3c] rounded transition-colors"
+            className="px-4 py-2 text-sm rounded transition-colors"
+            style={{ color: 'var(--vsc-menu-foreground, #cccccc)' }}
           >
             Cancel
           </button>
           <button
             onClick={handleConfirm}
-            className="px-4 py-2 text-sm bg-[#0e639c] text-white hover:bg-[#1177bb] rounded transition-colors"
+            className="px-4 py-2 text-sm rounded transition-colors"
+            style={{
+              backgroundColor: 'var(--vsc-accent-color, #0e639c)',
+              color: 'var(--vsc-button-foreground, #ffffff)',
+            }}
           >
             Apply
           </button>

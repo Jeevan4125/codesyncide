@@ -42,20 +42,6 @@ function HighlightedLabel({ text, query }: { text: string; query: string }) {
   );
 }
 
-function ThemeSwatch({ theme }: { theme: ColorTheme }) {
-  return (
-    <span
-      className="w-4 h-4 rounded-sm flex-shrink-0 border border-black/30 overflow-hidden grid grid-cols-2 grid-rows-2"
-      title={theme.label}
-    >
-      <span style={{ background: theme.colors.editorBackground }} />
-      <span style={{ background: theme.colors.activityBarBackground }} />
-      <span style={{ background: theme.colors.accentColor }} />
-      <span style={{ background: theme.colors.sideBarBackground }} />
-    </span>
-  );
-}
-
 const KIND_LABEL: Record<string, string> = {
   dark: "dark themes",
   light: "light themes",
@@ -69,12 +55,14 @@ const ColorThemeQuickPick: React.FC<ColorThemeQuickPickProps> = ({
 }) => {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  // ✅ Mouse hover now only affects visual highlight, never live preview.
+  // activeIndex (keyboard-driven) is the only thing that triggers a DOM preview.
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<Record<number, HTMLButtonElement | null>>({});
   const { currentColorTheme, recentColorThemes } = useThemeServiceState();
   const originalThemeIdRef = useRef<string>(currentColorTheme.id);
-  
-  // ✅ FIX: Track the last previewed theme
+
   const lastPreviewedThemeRef = useRef<string | null>(null);
   const isPreviewingRef = useRef<boolean>(false);
 
@@ -83,7 +71,7 @@ const ColorThemeQuickPick: React.FC<ColorThemeQuickPickProps> = ({
       originalThemeIdRef.current = ThemeService.getCurrentColorTheme().id;
       setQuery("");
       setActiveIndex(0);
-      // ✅ Reset preview tracking when opening
+      setHoverIndex(null);
       lastPreviewedThemeRef.current = null;
       isPreviewingRef.current = false;
       const t = setTimeout(() => inputRef.current?.focus(), 0);
@@ -137,18 +125,16 @@ const ColorThemeQuickPick: React.FC<ColorThemeQuickPickProps> = ({
     if (el) el.scrollIntoView({ block: "nearest" });
   }, [activeIndex]);
 
-  // ✅ FIXED: Live preview with guard against infinite loops
+  // Live preview — driven ONLY by activeIndex (keyboard Up/Down), never by hover.
   useEffect(() => {
     if (!isOpen) return;
-    
+
     const row = rows[activeIndex];
     if (row?.type === "theme") {
-      // Only preview if it's a different theme and we're not already previewing
       if (lastPreviewedThemeRef.current !== row.theme.id && !isPreviewingRef.current) {
         isPreviewingRef.current = true;
         lastPreviewedThemeRef.current = row.theme.id;
         ThemeService.previewColorTheme(row.theme.id);
-        // Reset the flag after a short delay
         setTimeout(() => {
           isPreviewingRef.current = false;
         }, 100);
@@ -159,6 +145,7 @@ const ColorThemeQuickPick: React.FC<ColorThemeQuickPickProps> = ({
   }, [activeIndex, isOpen, rows]);
 
   const moveActive = (direction: 1 | -1) => {
+    setHoverIndex(null); // keyboard nav takes back over from hover
     const pos = selectableIndices.indexOf(activeIndex);
     const nextPos =
       pos === -1
@@ -203,6 +190,9 @@ const ColorThemeQuickPick: React.FC<ColorThemeQuickPickProps> = ({
 
   if (!isOpen) return null;
 
+  // Visual highlight = hover if hovering, otherwise the keyboard-active row.
+  const highlightIndex = hoverIndex ?? activeIndex;
+
   return (
     <div
       className="fixed inset-0 z-[2000] flex items-start justify-center pt-[100px] bg-black/50"
@@ -236,7 +226,10 @@ const ColorThemeQuickPick: React.FC<ColorThemeQuickPickProps> = ({
           />
         </div>
 
-        <div className="max-h-[420px] overflow-y-auto py-1">
+        <div
+          className="max-h-[420px] overflow-y-auto py-1"
+          onMouseLeave={() => setHoverIndex(null)}
+        >
           {rows.map((row, index) => {
             if (row.type === "separator") {
               return (
@@ -260,10 +253,10 @@ const ColorThemeQuickPick: React.FC<ColorThemeQuickPickProps> = ({
                     itemRefs.current[index] = el;
                   }}
                   onClick={() => selectRow(row)}
-                  onMouseEnter={() => setActiveIndex(index)}
+                  onMouseEnter={() => setHoverIndex(index)}
                   className="w-full flex items-center gap-2.5 px-3 py-[6px] text-left text-[13px] transition-colors duration-75"
                   style={
-                    activeIndex === index
+                    highlightIndex === index
                       ? {
                           background: "var(--vsc-quick-input-list-focus-background)",
                           color: "var(--vsc-quick-input-list-focus-foreground)",
@@ -278,7 +271,7 @@ const ColorThemeQuickPick: React.FC<ColorThemeQuickPickProps> = ({
             }
 
             const { theme } = row;
-            const isActive = index === activeIndex;
+            const isActive = index === highlightIndex;
             const isCurrent = theme.id === originalThemeIdRef.current;
             return (
               <button
@@ -287,7 +280,7 @@ const ColorThemeQuickPick: React.FC<ColorThemeQuickPickProps> = ({
                   itemRefs.current[index] = el;
                 }}
                 onClick={() => selectRow(row)}
-                onMouseEnter={() => setActiveIndex(index)}
+                onMouseEnter={() => setHoverIndex(index)}
                 className="w-full flex items-center gap-2.5 px-3 py-[6px] text-left text-[13px] transition-colors duration-75"
                 style={
                   isActive
@@ -298,7 +291,6 @@ const ColorThemeQuickPick: React.FC<ColorThemeQuickPickProps> = ({
                     : undefined
                 }
               >
-                <ThemeSwatch theme={theme} />
                 <span className="flex-1 truncate">
                   <HighlightedLabel text={theme.label} query={query} />
                   {theme.description && !["dark themes", "light themes", "high contrast themes"].includes(theme.description) && (

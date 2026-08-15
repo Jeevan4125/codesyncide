@@ -42,31 +42,53 @@ const IndentSizeModal: React.FC<IndentSizeModalProps> = ({
   };
 
   return (
-    <div 
+    <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50"
       onClick={onClose}
       onKeyDown={handleKeyDown}
     >
-      <div 
-        className="bg-[#252526] rounded-lg p-6 min-w-[320px] border border-[#3c3c3c] shadow-xl"
+      <div
+        className="rounded-lg p-6 min-w-[320px] shadow-xl"
+        style={{
+          backgroundColor: 'var(--vsc-menu-background, #252526)',
+          color: 'var(--vsc-menu-foreground, #cccccc)',
+          border: '1px solid var(--vsc-menu-border, #3c3c3c)',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 className="text-white text-sm font-medium mb-2">
+        <h3
+          className="text-sm font-medium mb-2"
+          style={{ color: 'var(--vsc-foreground, #ffffff)' }}
+        >
           Change Indentation Size
         </h3>
-        <p className="text-[#cccccc] text-xs mb-4">
-          Current: <span className="text-[#4ec9b0] font-mono">{currentSize}</span> spaces
+        <p className="text-xs mb-4" style={{ color: 'var(--vsc-menu-foreground, #cccccc)' }}>
+          Current:{' '}
+          <span
+            className="font-mono"
+            style={{ color: 'var(--vsc-accent-color, #4ec9b0)' }}
+          >
+            {currentSize}
+          </span>{' '}
+          spaces
         </p>
         <div className="flex gap-2 mb-4">
           {sizes.map((s) => (
             <button
               key={s}
               onClick={() => setSize(s)}
-              className={`px-4 py-2 rounded text-sm transition-colors ${
+              className="px-4 py-2 rounded text-sm transition-colors"
+              style={
                 size === s
-                  ? 'bg-[#0e639c] text-white'
-                  : 'bg-[#3c3c3c] text-[#cccccc] hover:bg-[#4c4c4c]'
-              }`}
+                  ? {
+                      backgroundColor: 'var(--vsc-accent-color, #0e639c)',
+                      color: 'var(--vsc-button-foreground, #ffffff)',
+                    }
+                  : {
+                      backgroundColor: 'var(--vsc-input-background, #3c3c3c)',
+                      color: 'var(--vsc-menu-foreground, #cccccc)',
+                    }
+              }
             >
               {s}
             </button>
@@ -75,13 +97,18 @@ const IndentSizeModal: React.FC<IndentSizeModalProps> = ({
         <div className="flex justify-end gap-2">
           <button
             onClick={onClose}
-            className="px-4 py-2 text-sm text-[#cccccc] hover:bg-[#3c3c3c] rounded transition-colors"
+            className="px-4 py-2 text-sm rounded transition-colors"
+            style={{ color: 'var(--vsc-menu-foreground, #cccccc)' }}
           >
             Cancel
           </button>
           <button
             onClick={handleConfirm}
-            className="px-4 py-2 text-sm bg-[#0e639c] text-white hover:bg-[#1177bb] rounded transition-colors"
+            className="px-4 py-2 text-sm rounded transition-colors"
+            style={{
+              backgroundColor: 'var(--vsc-accent-color, #0e639c)',
+              color: 'var(--vsc-button-foreground, #ffffff)',
+            }}
           >
             OK
           </button>
