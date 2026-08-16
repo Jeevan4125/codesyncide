@@ -1,9 +1,9 @@
 {
-  "name": "collaborative-cloud-ide",
+  "name": "CodeSync IDE",
   "version": "1.0.0",
-  "description": "Collaborative Cloud IDE - Desktop Application",
+  "description": "CodeSync IDE - Desktop Application",
   "main": "electron/main.js",
-  "author": "Collaborative Cloud IDE",
+  "author": "CodeSync IDE Team",
   "private": true,
   "scripts": {
     "dev": "concurrently -k \"npm:dev:vite\" \"npm:dev:electron\"",
@@ -76,7 +76,7 @@
   },
   "build": {
     "appId": "com.collaborativecloud.ide",
-    "productName": "Collaborative Cloud IDE",
+    "productName": "CodeSync IDE",
     "files": [
       "dist/**/*",
       "electron/**/*",

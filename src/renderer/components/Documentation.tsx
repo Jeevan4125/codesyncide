@@ -9,7 +9,7 @@ const Documentation: React.FC = () => {
     >
       <Section title="Getting Started">
         <ol className="list-decimal list-inside space-y-1 ml-1">
-          <li>Launch Collaborative Cloud IDE.</li>
+          <li>Launch CodeSync IDE.</li>
           <li>Sign in, create an account, or continue as a guest.</li>
           <li>Create or open a workspace from your dashboard.</li>
         </ol>

@@ -9,7 +9,7 @@ const Footer: React.FC = () => {
       <div className="flex items-center gap-3 text-xs text-secondary">
         <span>Version 1.0.0</span>
         <span className="text-border">•</span>
-        <span>© 2026 Collaborative Cloud IDE</span>
+        <span>© 2026 CodeSync IDE</span>
       </div>
       <div className="flex items-center gap-5 text-xs text-secondary">
         <button

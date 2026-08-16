@@ -53,7 +53,7 @@ export interface StatusBarProps {
   onEolChange?: (eol: 'LF' | 'CRLF') => void;
   onEncodingChange?: (encoding: string) => void;
   // ===== BREAKPOINT PROPS =====
-  breakpointCount?: number;  // ✅ ADD THIS - was missing
+  breakpointCount?: number;
   onToggleBreakpoint?: () => void;
   onClearBreakpoints?: () => void;
   onViewBreakpoints?: () => void;
@@ -144,9 +144,7 @@ const updateEol = (eol: 'LF' | 'CRLF'): boolean => {
   return false;
 };
 
-// ===== NEW: file-extension -> Monaco language id fallback map =====
-// Used only when Monaco can't tell us a specific language (e.g. reports
-// the generic "plaintext") but the open file's name clearly indicates one.
+// ===== file-extension -> Monaco language id fallback map =====
 const EXTENSION_LANGUAGE_MAP: Record<string, string> = {
   js: 'javascript',
   mjs: 'javascript',
@@ -202,9 +200,7 @@ const detectLanguageFromFileName = (fileName: string | null | undefined): string
   return EXTENSION_LANGUAGE_MAP[ext] || null;
 };
 
-// ===== NEW: read the *actual* language of whatever file is currently open in Monaco =====
-// This is the real source of truth — it reflects the file that's actually loaded,
-// rather than trusting a possibly-stale `language` prop passed down from the parent.
+// ===== FIXED: read the *actual* language with better debugging =====
 const detectCurrentEditorLanguage = (editor: any): string | null => {
   try {
     if (!editor || typeof editor.getModel !== 'function') return null;
@@ -214,18 +210,31 @@ const detectCurrentEditorLanguage = (editor: any): string | null => {
     let detected: string | null = null;
     if (typeof model.getLanguageId === 'function') {
       detected = model.getLanguageId();
+      console.log('[StatusBar] Monaco language ID:', detected);
+    }
+
+    // Log the URI path for debugging
+    if (model.uri && model.uri.path) {
+      console.log('[StatusBar] File path:', model.uri.path);
     }
 
     // Fallback: if Monaco couldn't identify anything specific, try to infer
     // it from the file name/extension on the model's URI.
     if ((!detected || detected === 'plaintext') && model.uri && model.uri.path) {
-      const fromDockerfile = detectDockerfileLanguage(model.uri.path);
-      const fromExtension = fromDockerfile || detectLanguageFromFileName(model.uri.path);
+      const path = model.uri.path;
+      const fileName = path.split('/').pop() || '';
+      console.log('[StatusBar] File name:', fileName);
+      
+      const fromDockerfile = detectDockerfileLanguage(fileName);
+      const fromExtension = fromDockerfile || detectLanguageFromFileName(fileName);
+      console.log('[StatusBar] Detected from extension:', fromExtension);
+      
       if (fromExtension) {
         detected = fromExtension;
       }
     }
 
+    console.log('[StatusBar] Final detected language:', detected);
     return detected || null;
   } catch (e) {
     console.warn('Error detecting current editor language:', e);
@@ -289,7 +298,7 @@ const StatusBar: React.FC<StatusBarProps> = ({
   onEolChange,
   onEncodingChange,
   // ===== BREAKPOINT PROPS =====
-  breakpointCount = 0,  // ✅ Added with default value
+  breakpointCount = 0,
   onToggleBreakpoint,
   onClearBreakpoints,
   onViewBreakpoints,
@@ -345,13 +354,10 @@ const StatusBar: React.FC<StatusBarProps> = ({
     setCurrentEol(initialEol);
   }, [initialEol]);
 
-  // NOTE: we no longer blindly mirror `initialLanguage` into state — see the
-  // dedicated Monaco-driven detection effect below, which is the real source
-  // of truth for "what language is the currently open file". We still accept
-  // the prop as an initial seed value (handled in useState above) and as a
-  // fallback if Monaco isn't available yet.
+  // ===== FIXED: Better sync with initial language prop =====
   useEffect(() => {
-    if (initialLanguage && !getMonacoEditor()) {
+    if (initialLanguage && initialLanguage !== 'plaintext') {
+      console.log('[StatusBar] Setting language from prop:', initialLanguage);
       setCurrentLanguage(initialLanguage);
     }
   }, [initialLanguage]);
@@ -388,14 +394,7 @@ const StatusBar: React.FC<StatusBarProps> = ({
     }
   }, []);
 
-  // ===== NEW: keep the displayed language correctly in sync with Monaco =====
-  // This detects the language of whichever file is actually open (via
-  // detectCurrentEditorLanguage) and re-syncs whenever:
-  //   1. The user switches to a different open file/tab (onDidChangeModel)
-  //   2. The language of the current file's model changes (onDidChangeLanguage)
-  // If the editor isn't mounted yet when this component first renders, it
-  // retries briefly until Monaco becomes available, so the very first file
-  // opened also gets detected correctly instead of showing a stale default.
+  // ===== FIXED: keep the displayed language correctly in sync with Monaco =====
   useEffect(() => {
     let modelLanguageDisposable: any = null;
     let modelChangeDisposable: any = null;
@@ -405,7 +404,23 @@ const StatusBar: React.FC<StatusBarProps> = ({
     const syncFromEditor = (editor: any) => {
       const detected = detectCurrentEditorLanguage(editor);
       if (detected) {
-        setCurrentLanguage((prev) => (prev !== detected ? detected : prev));
+        console.log('[StatusBar] Syncing language to:', detected);
+        setCurrentLanguage((prev) => {
+          if (prev !== detected) {
+            // Also notify parent if needed
+            if (onLanguageChange && detected !== prev) {
+              onLanguageChange(detected);
+            }
+            return detected;
+          }
+          return prev;
+        });
+      } else {
+        // If no language detected, try to use the initial language prop
+        if (initialLanguage && initialLanguage !== 'plaintext') {
+          console.log('[StatusBar] Using initial language prop:', initialLanguage);
+          setCurrentLanguage(initialLanguage);
+        }
       }
     };
 
@@ -433,11 +448,17 @@ const StatusBar: React.FC<StatusBarProps> = ({
       if (cancelled) return;
       const editor = getMonacoEditor();
       if (editor) {
+        console.log('[StatusBar] Editor found, attaching language sync');
         attachToEditor(editor);
         return;
       }
       if (attemptsLeft > 0) {
         retryTimer = setTimeout(() => tryAttach(attemptsLeft - 1), 300);
+      } else {
+        console.log('[StatusBar] No editor found after retries, using initial language:', initialLanguage);
+        if (initialLanguage && initialLanguage !== 'plaintext') {
+          setCurrentLanguage(initialLanguage);
+        }
       }
     };
 
@@ -453,7 +474,7 @@ const StatusBar: React.FC<StatusBarProps> = ({
         modelChangeDisposable.dispose();
       }
     };
-  }, []);
+  }, [initialLanguage, onLanguageChange]);
 
   // Handle click on position
   const handlePositionClick = () => {
@@ -480,9 +501,6 @@ const StatusBar: React.FC<StatusBarProps> = ({
   };
 
   // Handle click on language — opens the LanguageModal picker.
-  // currentLanguage here is always the Monaco-auto-detected value (see the
-  // sync effect above), so the modal opens already showing the correct
-  // language for whatever file is actually active.
   const handleLanguageClick = () => {
     if (onLanguageClick) {
       onLanguageClick();
@@ -491,9 +509,7 @@ const StatusBar: React.FC<StatusBarProps> = ({
     }
   };
 
-  // Called when the user picks a language in the modal. Applies it to the
-  // real Monaco model — which in turn fires `onDidChangeLanguage`, so the
-  // status bar's own detection effect re-confirms and displays it too.
+  // Called when the user picks a language in the modal.
   const handleLanguageConfirm = (lang: string) => {
     if (updateLanguage(lang)) {
       setCurrentLanguage(lang);

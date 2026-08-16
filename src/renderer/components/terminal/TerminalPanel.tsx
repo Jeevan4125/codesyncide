@@ -4,6 +4,9 @@ import TerminalTabs from "./TerminalTabs";
 import TerminalToolbar from "./TerminalToolbar";
 import TerminalView from "./TerminalView";
 
+// Import TerminalSession type
+import { TerminalSession } from "../../store/terminalStore";
+
 const TerminalPanel: React.FC = () => {
   const {
     terminals,
@@ -29,12 +32,10 @@ const TerminalPanel: React.FC = () => {
     const api = (window as any).electronAPI;
     if (!api || !api.terminal) return;
 
-    // Listen for terminal exit events
     const removeExit = api.terminal.onExit((terminalId: string, code: number) => {
       updateTerminalStatus(terminalId, 'exited', code);
     });
 
-    // Listen for terminal error events
     const removeError = api.terminal.onError((terminalId: string, error: string) => {
       console.error(`Terminal ${terminalId} error:`, error);
       updateTerminalStatus(terminalId, 'exited');
@@ -76,6 +77,42 @@ const TerminalPanel: React.FC = () => {
     splitTerminal(activeTerminalId || undefined);
   };
 
+  // ===== FIX: Correct signature for context menu =====
+  const handleContextMenu = (e: React.MouseEvent, terminal: TerminalSession) => {
+    e.preventDefault();
+    e.stopPropagation();
+    
+    // You can implement context menu logic here
+    console.log(`Context menu for terminal ${terminal.id} (${terminal.title})`);
+    
+    // Example: Show a custom context menu with options
+    const contextMenuItems = [
+      { label: 'Kill Terminal', action: () => killTerminal(terminal.id) },
+      { label: 'Rename...', action: () => {
+        const event = new CustomEvent('startRename', { detail: { id: terminal.id } });
+        document.dispatchEvent(event);
+      }},
+      { label: 'Split Terminal', action: () => splitTerminal(terminal.id) },
+      { label: 'Clear', action: () => clearTerminal(terminal.id) },
+    ];
+
+    // Dispatch event for context menu
+    const menuEvent = new CustomEvent('showTerminalContextMenu', {
+      detail: {
+        x: e.clientX,
+        y: e.clientY,
+        terminalId: terminal.id,
+        items: contextMenuItems,
+      }
+    });
+    document.dispatchEvent(menuEvent);
+  };
+
+  // ===== FIX: Handle new terminal from tabs =====
+  const handleAddTerminal = () => {
+    addTerminal();
+  };
+
   return (
     <div className="h-full flex flex-col bg-[#1e1e1e]">
       <div className="flex items-center border-b border-[#2d2d2d] flex-shrink-0">
@@ -84,8 +121,9 @@ const TerminalPanel: React.FC = () => {
           activeTerminalId={activeTerminalId}
           onSelect={setActiveTerminal}
           onClose={closeTerminal}
-          onNew={addTerminal}
+          onNew={handleAddTerminal}
           onRename={renameTerminal}
+          onContextMenu={handleContextMenu} // ✅ Now matches the expected signature
         />
         <TerminalToolbar
           selectedProfile={selectedProfile}

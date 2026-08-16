@@ -1,7 +1,7 @@
 {
   "name": "cloud-ide-backend",
   "version": "1.0.0",
-  "description": "Backend API for Collaborative Cloud IDE",
+  "description": "Backend API for CodeSync IDE",
   "main": "src/server.js",
   "type": "module",
   "scripts": {

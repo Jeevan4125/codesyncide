@@ -557,6 +557,7 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
     const isEditorReadyRef = useRef(false);
     const breakpointManagerRef = useRef<BreakpointManager | null>(null);
     const isEditorFocusedRef = useRef(false);
+    const markerDisposableRef = useRef<any>(null);
 
     const [contextMenu, setContextMenu] = useState<{
       x: number;
@@ -777,6 +778,7 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
       };
     }, []);
 
+    // ===== FIXED: computeStatus - count ALL markers from all files =====
     const computeStatus = useCallback(() => {
       const editor = editorRef.current;
       const monacoNs = monacoRef.current;
@@ -792,14 +794,30 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
       const model = editor.getModel();
       let errors = 0;
       let warnings = 0;
-      if (model) {
-        const markers = monacoNs.editor.getModelMarkers({ resource: model.uri });
-        for (const m of markers) {
-          if (m.severity === monacoNs.MarkerSeverity.Error) errors++;
-          else if (m.severity === monacoNs.MarkerSeverity.Warning) warnings++;
+      
+      // ===== FIX: Get ALL markers from all models =====
+      if (monacoNs.editor) {
+        try {
+          // Get all markers from all models
+          const allMarkers = monacoNs.editor.getModelMarkers({});
+          console.log('[EditorPanel] Total markers found:', allMarkers.length);
+          
+          for (const m of allMarkers) {
+            if (m.severity === monacoNs.MarkerSeverity.Error) {
+              errors++;
+            } else if (m.severity === monacoNs.MarkerSeverity.Warning) {
+              warnings++;
+            }
+          }
+        } catch (e) {
+          console.warn('[EditorPanel] Error getting markers:', e);
         }
       }
+      
       const eol = model?.getEOL() === '\r\n' ? 'CRLF' : ('LF' as 'LF' | 'CRLF');
+      
+      console.log('[EditorPanel] Status - Errors:', errors, 'Warnings:', warnings);
+      
       return {
         position: pos ? { lineNumber: pos.lineNumber, column: pos.column } : null,
         errors,
@@ -911,10 +929,22 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
           isEditorFocusedRef.current = false;
         });
 
+        // ===== FIX: Broadcast status on various events =====
         editor.onDidChangeCursorPosition(() => broadcastStatus());
         editor.onDidChangeModelContent(() => broadcastStatus());
         editor.onDidChangeModel(() => broadcastStatus());
-        monaco.editor.onDidChangeMarkers(() => broadcastStatus());
+        
+        // ===== FIX: Listen to ALL marker changes =====
+        /// ===== FIX: Add proper type for uris parameter =====
+const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Uri[]) => {
+  console.log('[EditorPanel] Markers changed for', uris.length, 'files');
+  broadcastStatus();
+});
+        
+        // Store for cleanup
+        markerDisposableRef.current = markerDisposable;
+        
+        // Also broadcast initial status
         broadcastStatus();
 
         editor.updateOptions({
@@ -1016,6 +1046,13 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
         return () => {
           const observer = (editor as any).__scrollObserver;
           if (observer) observer.disconnect();
+          
+          // ===== FIX: Cleanup marker listener =====
+          if (markerDisposableRef.current && typeof markerDisposableRef.current.dispose === 'function') {
+            markerDisposableRef.current.dispose();
+            markerDisposableRef.current = null;
+          }
+          
           isEditorReadyRef.current = false;
           editorRef.current = null;
           monacoRef.current = null;

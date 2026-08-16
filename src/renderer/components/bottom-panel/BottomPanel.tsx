@@ -1,9 +1,27 @@
+// src/renderer/components/bottom-panel/BottomPanel.tsx
+
 import React, { useCallback, useRef, useEffect, useState } from 'react';
 import { useTerminalStore, PanelTab } from '../../store/terminalStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import PanelTabs from './PanelTabs';
 import TerminalManager from '../terminal/TerminalManager';
 import TerminalSettings from '../terminal/TerminalSettings';
+
+// ===== Extended with endLine/endColumn so the full diagnostic RANGE
+// (not just the start position) is available to consumers of this type.
+// IDEWorkspace's DiagnosticProblem is the source of truth and must be
+// kept in lockstep with this shape. =====
+export interface DiagnosticProblem {
+  filePath: string;
+  fileName: string;
+  line: number;
+  column: number;
+  message: string;
+  severity: 'error' | 'warning' | 'info';
+  source?: string;
+  endLine?: number;
+  endColumn?: number;
+}
 
 const MIN_PANEL_HEIGHT = 80;
 const DEFAULT_PANEL_HEIGHT = 150;
@@ -12,12 +30,27 @@ const COLLAPSED_HEIGHT = 24;
 
 interface BottomPanelProps {
   onClose?: () => void;
+  problems?: DiagnosticProblem[];
+  // ===== FIX: optional `column` param so callers (IDEWorkspace) can
+  // navigate to the exact column, without breaking any existing caller
+  // that only passes (filePath, line). IDEWorkspace looks up endLine/
+  // endColumn itself from the matching problem in its own diagnosticProblems
+  // state, so no extra params are needed here. =====
+  onProblemClick?: (filePath: string, line: number, column?: number) => void;
+  activeTab?: PanelTab;
+  onTabChange?: (tab: PanelTab) => void;
 }
 
-const BottomPanel: React.FC<BottomPanelProps> = ({ onClose }) => {
+const BottomPanel: React.FC<BottomPanelProps> = ({ 
+  onClose, 
+  problems = [], 
+  onProblemClick,
+  activeTab: externalActiveTab,
+  onTabChange: externalOnTabChange,
+}) => {
   const {
-    activePanelTab,
-    setActivePanelTab,
+    activePanelTab: storeActiveTab,
+    setActivePanelTab: storeSetActiveTab,
     isPanelCollapsed,
     isPanelMaximized,
     panelHeight,
@@ -29,6 +62,13 @@ const BottomPanel: React.FC<BottomPanelProps> = ({ onClose }) => {
     isVisible,
   } = useTerminalStore();
 
+  // Use external control if provided, otherwise use store.
+  // This is the ONE source of truth (Bug #9): when IDEWorkspace passes
+  // activeTab/onTabChange, this component's tab state is fully driven by
+  // IDEWorkspace's `activeBottomPanel`; when it doesn't, the store is used.
+  const activePanelTab = externalActiveTab !== undefined ? externalActiveTab : storeActiveTab;
+  const setActivePanelTab = externalOnTabChange || storeSetActiveTab;
+
   const [showSettings, setShowSettings] = useState(false);
 
   // Show panel on mount if not visible
@@ -36,7 +76,6 @@ const BottomPanel: React.FC<BottomPanelProps> = ({ onClose }) => {
     if (!isVisible) {
       showPanel();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const isResizingRef = useRef(false);
@@ -80,31 +119,77 @@ const BottomPanel: React.FC<BottomPanelProps> = ({ onClose }) => {
   const mutedTextStyle: React.CSSProperties = { color: 'var(--vsc-description-foreground)' };
   const primaryTextStyle: React.CSSProperties = { color: 'var(--vsc-foreground)' };
   const warningTextStyle: React.CSSProperties = { color: 'var(--vsc-warning-foreground)' };
+  const errorTextStyle: React.CSSProperties = { color: 'var(--vsc-error-foreground, #f48771)' };
   const successTextStyle: React.CSSProperties = { color: 'var(--vsc-terminal-green)' };
+
+  const renderProblemsContent = () => {
+    if (problems.length === 0) {
+      return (
+        <div className="h-full flex flex-col items-center justify-center text-[11px] bg-[var(--vsc-panel-background)]" style={mutedTextStyle}>
+          <div style={primaryTextStyle}>No problems found</div>
+          <div className="text-[10px] mt-0.5" style={mutedTextStyle}>
+            Errors and warnings will appear here as you edit code.
+          </div>
+        </div>
+      );
+    }
+
+    const errors = problems.filter(p => p.severity === 'error');
+    const warnings = problems.filter(p => p.severity === 'warning');
+    const infos = problems.filter(p => p.severity === 'info');
+
+    return (
+      <div className={panelBodyClass} style={mutedTextStyle}>
+        <div className="flex items-center gap-4 text-[10px] pb-1 border-b border-[var(--vsc-panel-border)] mb-1" style={mutedTextStyle}>
+          <span style={errorTextStyle}>● {errors.length} errors</span>
+          <span style={warningTextStyle}>● {warnings.length} warnings</span>
+          <span style={mutedTextStyle}>● {infos.length} info</span>
+        </div>
+
+        {problems.map((problem, index) => {
+          const isError = problem.severity === 'error';
+          const isWarning = problem.severity === 'warning';
+          const lineStyle = isError ? errorTextStyle : isWarning ? warningTextStyle : primaryTextStyle;
+
+          return (
+            <div
+              key={`${problem.filePath}-${problem.line}-${problem.column}-${problem.severity}-${index}`}
+              className="flex items-start gap-2 py-1 px-1 rounded hover:bg-[var(--vsc-list-hoverBackground)] cursor-pointer transition-colors group"
+              onClick={() => onProblemClick?.(problem.filePath, problem.line, problem.column)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onProblemClick?.(problem.filePath, problem.line, problem.column);
+                }
+              }}
+              tabIndex={0}
+              role="button"
+              title="Click to navigate to this problem"
+            >
+              <span className="mt-0.5 flex-shrink-0" style={lineStyle}>
+                {isError ? '✕' : isWarning ? '⚠' : 'ℹ'}
+              </span>
+              <span className="flex-1 min-w-0" style={primaryTextStyle}>
+                <span className="truncate block">
+                  {problem.message}
+                </span>
+              </span>
+              <span className="flex-shrink-0 text-[10px] opacity-60" style={mutedTextStyle}>
+                {problem.fileName}:{problem.line}:{problem.column}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
 
   const renderPanelContent = () => {
     switch (activePanelTab) {
       case 'terminal':
         return <TerminalManager />;
       case 'problems':
-        return (
-          <div className={panelBodyClass} style={mutedTextStyle}>
-            <div className="flex items-center gap-2 py-0.5" style={warningTextStyle}>
-              <span style={primaryTextStyle}>●</span>
-              <span>Warning: 'useState' is defined but never used</span>
-              <span className="ml-auto" style={mutedTextStyle}>
-                App.tsx:3
-              </span>
-            </div>
-            <div className="flex items-center gap-2 py-0.5" style={warningTextStyle}>
-              <span style={primaryTextStyle}>●</span>
-              <span>Warning: Missing return type on function</span>
-              <span className="ml-auto" style={mutedTextStyle}>
-                AuthContext.tsx:45
-              </span>
-            </div>
-          </div>
-        );
+        return renderProblemsContent();
       case 'output':
         return (
           <div className={panelBodyClass} style={mutedTextStyle}>
@@ -151,7 +236,6 @@ const BottomPanel: React.FC<BottomPanelProps> = ({ onClose }) => {
     }
   }, [hidePanel, onClose]);
 
-  // Don't render if panel is hidden
   if (!isVisible) {
     return null;
   }
@@ -168,7 +252,6 @@ const BottomPanel: React.FC<BottomPanelProps> = ({ onClose }) => {
         background: 'rgba(30, 30, 30, 0.85)',
       }}
     >
-      {/* Resize Handle */}
       {!isPanelCollapsed && !isPanelMaximized && (
         <div
           onMouseDown={handleResizeStart}
@@ -209,7 +292,6 @@ const BottomPanel: React.FC<BottomPanelProps> = ({ onClose }) => {
         </div>
       )}
 
-      {/* Terminal Settings Modal */}
       {showSettings && (
         <TerminalSettings onClose={() => setShowSettings(false)} />
       )}

@@ -1,6 +1,6 @@
-# Collaborative Cloud IDE — Desktop Application
+# CodeSync IDE — Desktop Application
 
-Pre-sign-in welcome screen for the Collaborative Cloud IDE Electron desktop app.
+Pre-sign-in welcome screen for the CodeSync IDE Electron desktop app.
 
 ## Stack
 - Electron.js (main + preload, contextIsolation, no nodeIntegration)

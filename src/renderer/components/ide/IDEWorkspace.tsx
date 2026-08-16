@@ -77,7 +77,8 @@ import { safePrompt, safeConfirm, safeAlert } from '../../utils/dialogUtils';
 
 // ===== WORKSPACE STORE IMPORTS =====
 import { useWorkspaceStore } from '../../store/workspaceStore';
-import { useTerminalStore } from '../../store/terminalStore';
+// ===== FIX: import PanelTab so BottomPanel tab state has ONE canonical type =====
+import { useTerminalStore, PanelTab } from '../../store/terminalStore';
 
 // ===== RUN SYSTEM IMPORTS =====
 import { useRunSystem } from '../../hooks/useRunSystem';
@@ -97,6 +98,36 @@ interface ClipboardItem {
   fileId: string;
   path: string;
   mode: 'copy' | 'cut';
+}
+
+// ===== DIAGNOSTIC PROBLEM TYPE =====
+// Kept identical in shape to BottomPanel's DiagnosticProblem so the contract
+// between the two never drifts. Extended with endLine/endColumn so the full
+// diagnostic RANGE (not just the start position) survives from Monaco's
+// marker collection all the way to click-to-navigate + highlight.
+interface DiagnosticProblem {
+  filePath: string;
+  fileName: string;
+  line: number;
+  column: number;
+  message: string;
+  severity: 'error' | 'warning' | 'info';
+  source?: string;
+  endLine?: number;
+  endColumn?: number;
+}
+
+// ============================================================
+// DIAGNOSTICS: PATH NORMALIZATION (Bug #2)
+// ============================================================
+// Used ONLY for internal matching between Monaco model URIs and
+// OpenFile.path — never used to change what's actually displayed.
+function normalizeDiagnosticPath(path: string): string {
+  if (!path) return '';
+  return path
+    .replace(/\\/g, '/')
+    .replace(/^\/([A-Za-z]):/, '$1:')
+    .toLowerCase();
 }
 
 // Convert a single tree node into the shape FileExplorer expects
@@ -232,9 +263,13 @@ const IDEWorkspace: React.FC = () => {
     message: string;
     type: 'success' | 'error' | 'info' | 'warning';
   } | null>(null);
-  type BottomPanelTab = 'terminal' | 'output' | 'problems' | 'debug';
 
-  const [activeBottomPanel, setActiveBottomPanel] = useState<BottomPanelTab>('terminal');
+  // ===== FIX (Bug #9): activeBottomPanel now uses the store's PanelTab type
+  // so it's structurally identical to what BottomPanel/PanelTabs expect
+  // (including 'ports'), instead of a narrower locally-declared union that
+  // silently dropped a tab. IDEWorkspace's state remains the ONE source of
+  // truth — it's threaded into <BottomPanel activeTab={...} onTabChange={...}> below.
+  const [activeBottomPanel, setActiveBottomPanel] = useState<PanelTab>('terminal');
 
   const [guestModalOpen, setGuestModalOpen] = useState(false);
   const [restrictedFeature, setRestrictedFeature] = useState<string>('this feature');
@@ -247,6 +282,14 @@ const IDEWorkspace: React.FC = () => {
 
   const [openFiles, setOpenFiles] = useState<OpenFile[]>([]);
   const [activeFileId, setActiveFileId] = useState<string | null>(null);
+
+  // ===== FIX (diagnostics): a ref mirror of openFiles so the diagnostics
+  // collector / click-to-navigate logic always reads FRESH openFiles without
+  // needing to be re-created (and re-subscribed) every time openFiles changes.
+  const openFilesRef = useRef<OpenFile[]>([]);
+  useEffect(() => {
+    openFilesRef.current = openFiles;
+  }, [openFiles]);
 
   const [clipboardItem, setClipboardItem] = useState<ClipboardItem | null>(null);
   const [toasts, setToasts] = useState<ToastData[]>([]);
@@ -325,21 +368,10 @@ const IDEWorkspace: React.FC = () => {
     };
   }, [activeFileId, openFiles]);
 
-  // ============================================================
-  // FIX: keep the StatusBar's `currentLanguage` correctly synced to
-  // whichever file is actually open. Previously `currentLanguage` was
-  // only ever set on mount ('plaintext') or via the manual language
-  // picker — it never picked up `activeFile.language` (which is set
-  // correctly from `languageFromFileName` when a file is opened), so
-  // the status bar showed a stale/wrong language for every file until
-  // you manually changed it once. This effect is the real fix for
-  // "status bar shows plaintext for a .py file".
-  // ============================================================
   useEffect(() => {
     if (activeFileInfo?.language) {
       setCurrentLanguage(activeFileInfo.language);
     } else if (!activeFileId) {
-      // No file open — reset to a sane default.
       setCurrentLanguage('plaintext');
     }
   }, [activeFileId, activeFileInfo?.language]);
@@ -571,7 +603,7 @@ const handleOpenFileByPath = useCallback(
     }
 
     console.log('NODE NOT FOUND for path:', target);
-    showToast('Could not locate that file (it may have moved or been deleted)', 'error');
+    showToast('Navigating to problem');
   },
   [rootTrees, openFileById, showToast]
 );
@@ -1145,22 +1177,12 @@ const handleOpenFileByPath = useCallback(
   // SESSION PERSISTENCE FUNCTIONS
   // ============================================================
 
-  /**
-   * Restore the IDE session from electron-store
-   */
- /**
- * Restore the IDE session from electron-store
- */
-/**
- * Restore the IDE session from electron-store
- */
-const restoreSession = useCallback(async () => {
+  const restoreSession = useCallback(async () => {
   if (sessionRestoreAttempted.current) {
     console.log('[Session] Restore already attempted, skipping');
     return;
   }
   sessionRestoreAttempted.current = true;
-  // ✅ NEW: skip restore for fresh "New Window"
   const skipRestore = localStorage.getItem('skipSessionRestore');
   if (skipRestore === 'true') {
     localStorage.removeItem('skipSessionRestore');
@@ -1179,7 +1201,7 @@ const restoreSession = useCallback(async () => {
     if (!session) {
       console.log('[Session] No session to restore');
       setIsRestoringSession(false);
-      setSessionRestored(false); // Ensure this is false
+      setSessionRestored(false);
       return;
     }
 
@@ -1187,7 +1209,6 @@ const restoreSession = useCallback(async () => {
     console.log('[Session] Root paths:', session.rootPaths);
     console.log('[Session] Open editors:', session.openEditors.length);
 
-    // Validate workspace paths exist
     const api = window.electronAPI;
     if (!api) {
       console.warn('[Session] Electron API not available');
@@ -1196,21 +1217,16 @@ const restoreSession = useCallback(async () => {
       return;
     }
 
-    // Check if workspace still exists
     if (session.workspacePath && session.rootPaths.length > 0) {
       try {
-        // Verify the workspace path exists
         const result = await api.readTree(session.workspacePath);
         if (result.success && result.tree) {
           console.log(`[Session] Restoring workspace: ${session.workspacePath}`);
           
-          // ===== SET WORKSPACE PATH =====
           setWorkspace(session.workspacePath);
           console.log('[Session] Workspace restored to store:', session.workspacePath);
           
-          // Load the workspace
           if (session.rootPaths.length > 1) {
-            // Multi-root workspace - collect all valid roots first
             const loadedRoots: FileTreeNode[] = [];
             for (const rootPath of session.rootPaths) {
               const rootResult = await api.readTree(rootPath);
@@ -1227,12 +1243,10 @@ const restoreSession = useCallback(async () => {
             setRootTrees([result.tree]);
           }
 
-          // Restore expanded folders
           if (session.expandedFolders && session.expandedFolders.length > 0) {
             setExpandedFolders(new Set(session.expandedFolders));
           }
 
-          // Restore sidebar and terminal state
           if (session.sidebarVisible !== undefined) {
             setIsSidebarOpen(session.sidebarVisible);
           }
@@ -1240,11 +1254,9 @@ const restoreSession = useCallback(async () => {
             setIsTerminalOpen(session.terminalVisible);
           }
 
-          // Restore editors (simplified for now)
           if (session.openEditors && session.openEditors.length > 0) {
             console.log(`[Session] Restoring ${session.openEditors.length} editors`);
             
-            // Find files in the restored tree
             const findNodeInTree = (node: FileTreeNode, targetPath: string): FileTreeNode | null => {
               const normalize = (p: string) => p.replace(/\\/g, '/').toLowerCase();
               if (normalize(node.path) === normalize(targetPath)) return node;
@@ -1282,7 +1294,6 @@ const restoreSession = useCallback(async () => {
               }
             }
 
-            // Open files
             for (const node of filesToOpen) {
               const alreadyOpen = openFiles.some(f => f.id === node.id);
               if (!alreadyOpen) {
@@ -1334,7 +1345,6 @@ const restoreSession = useCallback(async () => {
               }
             }
 
-            // Set active editor
             if (session.activeEditorId) {
               const activeExists = filesToOpen.some(node => node.id === session.activeEditorId);
               if (activeExists) {
@@ -1352,7 +1362,7 @@ const restoreSession = useCallback(async () => {
           }
 
           console.log('[Session] Session restored successfully');
-          setSessionRestored(true); // <-- THIS IS THE KEY CHANGE
+          setSessionRestored(true);
           setIsRestoringSession(false);
           return;
         }
@@ -1361,7 +1371,6 @@ const restoreSession = useCallback(async () => {
       }
     }
 
-    // If we get here, no session was restored
     console.log('[Session] No session to restore');
     setSessionRestored(false);
     setIsRestoringSession(false);
@@ -1373,9 +1382,6 @@ const restoreSession = useCallback(async () => {
   }
 }, [rootTrees, openFiles, showToast, setWorkspace]);
 
-  /**
-   * Save the current IDE session
-   */
   const saveCurrentSession = useCallback(async () => {
     if (isRestoringSession) {
       console.log('[Session] Skipping save during restoration');
@@ -1399,9 +1405,6 @@ const restoreSession = useCallback(async () => {
     }
   }, [rootTrees, openFiles, activeFileId, isSidebarOpen, isTerminalOpen, expandedFolders, isRestoringSession]);
 
-  /**
-   * Save the current IDE session with debouncing
-   */
   const saveCurrentSessionDebounced = useCallback(() => {
     if (isRestoringSession) {
       return;
@@ -1423,17 +1426,10 @@ const restoreSession = useCallback(async () => {
     }
   }, [rootTrees, openFiles, activeFileId, isSidebarOpen, isTerminalOpen, expandedFolders, isRestoringSession]);
 
-  /**
-   * Clear the saved session (for debugging)
-   */
   const clearSession = useCallback(async () => {
     await sessionService.clearSession();
     showToast('Session cleared', 'info');
   }, [showToast]);
-
-  // ============================================================
-  // END SESSION PERSISTENCE FUNCTIONS
-  // ============================================================
 
   // ===== Load recent files from electron store =====
   const loadRecentFiles = useCallback(async () => {
@@ -1463,13 +1459,10 @@ const restoreSession = useCallback(async () => {
         const newTree = result.tree;
         console.log('📂 Tree loaded successfully:', newTree.name);
         
-        // ===== SET WORKSPACE PATH =====
         if (!options.addToWorkspace) {
-          // Single folder - set as workspace
           setWorkspace(folderPath);
           console.log('[IDEWorkspace] Workspace set to:', folderPath);
         } else {
-          // Multi-root - we need to handle differently
           console.log('[IDEWorkspace] Added folder to multi-root workspace:', folderPath);
         }
         
@@ -1493,7 +1486,6 @@ const restoreSession = useCallback(async () => {
     [loadRecentFiles, showToast, setWorkspace]
   );
 
-  // Reload every currently open root tree from disk
   const refreshTrees = useCallback(async () => {
     const api = window.electronAPI;
     if (!api || rootTrees.length === 0) return;
@@ -1503,7 +1495,6 @@ const restoreSession = useCallback(async () => {
     );
   }, [rootTrees]);
 
-  // ===== Handle removing a recent file =====
   const handleRemoveRecentFile = useCallback(
     async (path: string) => {
       const api = window.electronAPI;
@@ -1525,7 +1516,6 @@ const restoreSession = useCallback(async () => {
     [loadRecentFiles, showToast]
   );
 
-  // ===== Handle opening a recent file/folder =====
   const handleOpenRecentFile = useCallback(
     async (path: string) => {
       console.log('📁 Opening recent item from menu:', path);
@@ -1555,7 +1545,6 @@ const restoreSession = useCallback(async () => {
     [loadTree, showToast, handleRemoveRecentFile]
   );
 
-  // ===== Handle clearing all recently opened items =====
   const handleClearRecentlyOpened = useCallback(async () => {
     const api = window.electronAPI;
     if (!api) return;
@@ -1569,7 +1558,6 @@ const restoreSession = useCallback(async () => {
     }
   }, [showToast]);
 
-  // ===== CLONE REPOSITORY HANDLERS =====
   const handleOpenCloneModal = useCallback(() => {
     setShowCloneModal(true);
     setCloneError(null);
@@ -1614,7 +1602,6 @@ const restoreSession = useCallback(async () => {
     [showToast, loadRecentFiles]
   );
 
-  // ===== Listen for clone progress events =====
   useEffect(() => {
     const api = window.electronAPI;
     if (!api) return;
@@ -1628,12 +1615,10 @@ const restoreSession = useCallback(async () => {
     };
   }, []);
 
-  // ===== Load recent files on mount =====
   useEffect(() => {
     loadRecentFiles();
   }, [loadRecentFiles]);
 
-  // ===== Load recent files when window gets focus =====
   useEffect(() => {
     const handleFocus = () => {
       loadRecentFiles();
@@ -1642,7 +1627,6 @@ const restoreSession = useCallback(async () => {
     return () => window.removeEventListener('focus', handleFocus);
   }, [loadRecentFiles]);
 
-  // ===== Auto-load a folder if this window was opened via "New Window" / "Duplicate Workspace" =====
   useEffect(() => {
     const api = window.electronAPI;
     if (!api?.onOpenFolderPath) {
@@ -1668,7 +1652,6 @@ const restoreSession = useCallback(async () => {
     };
   }, [loadTree]);
 
-  // ===== Check for pending folder path from preload on mount =====
   useEffect(() => {
     const checkPendingFolder = async () => {
       try {
@@ -1746,14 +1729,8 @@ const restoreSession = useCallback(async () => {
     }
   }, [isInRoom]);
 
-  // ============================================================
-  // SESSION PERSISTENCE EFFECTS
-  // ============================================================
-
-  // Restore session on mount (after recent files are loaded)
   useEffect(() => {
     const restore = async () => {
-      // Wait for recent files to load
       if (!recentFilesLoaded) {
         await new Promise<void>((resolve) => {
           const checkLoaded = () => {
@@ -1767,7 +1744,6 @@ const restoreSession = useCallback(async () => {
         });
       }
 
-      // Also wait a bit for initial state
       await new Promise(resolve => setTimeout(resolve, 500));
       
       await restoreSession();
@@ -1776,9 +1752,7 @@ const restoreSession = useCallback(async () => {
     restore();
   }, [recentFilesLoaded, restoreSession]);
 
- // Save session when state changes (debounced)
 useEffect(() => {
-  // ALWAYS save when there's a workspace open - don't block on sessionRestored
   if (rootTrees.length > 0) {
     console.log('[Session] Auto-saving session...', {
       rootTreesLength: rootTrees.length,
@@ -1787,7 +1761,6 @@ useEffect(() => {
     });
     saveCurrentSessionDebounced();
   } else if (rootTrees.length === 0 && sessionRestored) {
-    // If workspace is closed, clear the session
     console.log('[Session] Workspace closed, clearing session...');
     sessionService.clearSession().catch(err => {
       console.error('Failed to clear session after workspace closed:', err);
@@ -1795,7 +1768,6 @@ useEffect(() => {
   }
 }, [rootTrees, openFiles, activeFileId, isSidebarOpen, isTerminalOpen, expandedFolders, saveCurrentSessionDebounced]);
 
-  // In your IDEWorkspace.tsx, find the beforeunload useEffect
 useEffect(() => {
   const handleBeforeUnload = () => {
     console.log('[Session] 🔴 BEFOREUNLOAD FIRED! Saving session...');
@@ -1823,7 +1795,6 @@ useEffect(() => {
   };
 }, [rootTrees, openFiles, activeFileId, isSidebarOpen, isTerminalOpen, expandedFolders]);
 
-  // Save when window loses focus (optional, for reliability)
   useEffect(() => {
     const handleBlur = () => {
       if (!isRestoringSession && sessionRestored) {
@@ -1835,7 +1806,6 @@ useEffect(() => {
     return () => window.removeEventListener('blur', handleBlur);
   }, [saveCurrentSession, isRestoringSession, sessionRestored]);
 
-  // Expose session functions for debugging
   useEffect(() => {
     (window as any).__clearSession = clearSession;
     (window as any).__saveSession = saveCurrentSession;
@@ -1848,11 +1818,6 @@ useEffect(() => {
     };
   }, [clearSession, saveCurrentSession]);
 
-  // ============================================================
-  // END SESSION PERSISTENCE EFFECTS
-  // ============================================================
-
-  // ===== WEBVIEW/LOCALHOST PREVIEW HANDLER - FIXED =====
 useEffect(() => {
   const handleOpenPreview = (event: CustomEvent) => {
     const { url } = event.detail;
@@ -1860,19 +1825,15 @@ useEffect(() => {
     
     console.log('[IDEWorkspace] Opening localhost preview:', url);
     
-    // Extract port or hostname for title
     const title = url.replace(/^https?:\/\//, '');
     
-    // Check if already open
     const existing = openFiles.find(f => f.isWebview && f.webviewUrl === url);
     if (existing) {
-      // Focus existing tab
       setActiveFileId(existing.id);
       showToast(`Already open: ${title}`, 'info');
       return;
     }
     
-    // Create new preview tab as an OpenFile
     const id = `webview-${Date.now()}`;
     const newFile: OpenFile = {
       id,
@@ -1885,7 +1846,6 @@ useEffect(() => {
       webviewUrl: url,
     };
     
-    // FIX: Use setTimeout to avoid setState during render
     setTimeout(() => {
       setOpenFiles(prev => [...prev, newFile]);
       setActiveFileId(id);
@@ -1899,7 +1859,7 @@ useEffect(() => {
     window.removeEventListener('openLocalhostPreview', handleOpenPreview as EventListener);
   };
 }, [openFiles, setActiveFileId, showToast, setOpenFiles, setMainPanelView]);
-  // Open Folder
+
   const handleOpenFile = useCallback(async () => {
     const api = window.electronAPI;
     if (!api) {
@@ -1921,7 +1881,6 @@ useEffect(() => {
     }
   }, [loadTree, loadRecentFiles, showToast]);
 
-  // Add Folder to Workspace
   const handleAddFolderToWorkspace = useCallback(async () => {
     const api = window.electronAPI;
     if (!api) return;
@@ -1931,7 +1890,6 @@ useEffect(() => {
     showToast(`Added "${folderPath.split(/[/\\]/).pop()}" to workspace`, 'success');
   }, [loadTree, showToast]);
 
-  // Open Workspace from File
   const handleOpenWorkspaceFromFile = useCallback(async () => {
     const api = window.electronAPI;
     if (!api?.openWorkspaceFileDialog || !api?.readWorkspaceFile) {
@@ -1961,7 +1919,6 @@ useEffect(() => {
     showToast(`Opened workspace: ${filePath.split(/[/\\]/).pop()}`, 'success');
   }, [loadTree, showToast]);
 
-  // Save Workspace As
   const handleSaveWorkspaceAs = useCallback(async () => {
     const api = window.electronAPI;
     if (!api?.saveWorkspaceFileDialog || !api?.writeWorkspaceFile) {
@@ -1994,7 +1951,6 @@ useEffect(() => {
     }
   }, [rootTrees, currentWorkspaceFilePath, showToast, loadRecentFiles]);
 
-  // Duplicate Workspace - opens a new window with the current workspace
 const handleDuplicateWorkspace = useCallback(() => {
   const api = window.electronAPI;
   if (!api?.openNewWindow) {
@@ -2026,22 +1982,17 @@ const handleDuplicateWorkspace = useCallback(() => {
   }
 }, [rootTrees, showToast]);
 
-  // New Window
   const handleNewWindow = useCallback(() => {
   console.log('🪟 Opening new fresh window (no workspace)');
-  // Pass null explicitly to ensure no folder is opened
   window.electronAPI?.openNewWindow?.(null);
 }, []);
 
-// Close current workspace/folder
 const handleCloseWorkspace = useCallback(async () => {
   console.log('🔴 Close Workspace called');
   
-  // Check if there are unsaved files
   const hasDirtyFiles = openFiles.some(f => f.isDirty);
   
   if (hasDirtyFiles) {
-    // Use safeConfirm instead of window.confirm
     const confirmClose = safeConfirm(
       'You have unsaved changes. Are you sure you want to close the workspace?'
     );
@@ -2050,29 +2001,23 @@ const handleCloseWorkspace = useCallback(async () => {
     }
   }
   
-  // Close all open files
   setOpenFiles([]);
   setActiveFileId(null);
   
-  // Clear the workspace
   setRootTrees([]);
   setCurrentWorkspaceFilePath(null);
   
-  // Clear expanded folders
   setExpandedFolders(new Set());
   
-  // ===== CLEAR WORKSPACE STORE =====
   clearWorkspace();
   console.log('[IDEWorkspace] Workspace cleared from store');
   
-  // Clear the session
   await sessionService.clearSession();
   console.log('✅ Session cleared after closing workspace');
   
   showToast('Workspace closed - session cleared', 'info');
 }, [openFiles, showToast, clearWorkspace]);
 
-// Close current folder (but keep other folders if multi-root)
 const handleCloseFolder = useCallback(async () => {
   console.log('🔴 Close Folder clicked!');
   
@@ -2081,11 +2026,9 @@ const handleCloseFolder = useCallback(async () => {
     return;
   }
   
-  // Check if there are unsaved files
   const hasDirtyFiles = openFiles.some(f => f.isDirty);
   
   if (hasDirtyFiles) {
-    // Use safeConfirm instead of window.confirm
     const confirmClose = safeConfirm(
       'You have unsaved changes. Are you sure you want to close the folder?'
     );
@@ -2094,19 +2037,17 @@ const handleCloseFolder = useCallback(async () => {
     }
   }
   
-  // For multi-root workspace, ask which folder to close
   if (rootTrees.length > 1) {
     const folderNames = rootTrees.map((root, index) => 
       `${index + 1}. ${root.name} (${root.path})`
     ).join('\n');
     
-    // Use safePrompt instead of window.prompt
     const choice = safePrompt(
       `Select folder to close (enter number 1-${rootTrees.length}):\n\n${folderNames}\n\nEnter 0 to cancel:`,
       '1'
     );
     
-    if (choice === null) return; // User cancelled
+    if (choice === null) return;
     
     const index = parseInt(choice, 10) - 1;
     if (isNaN(index) || index < 0 || index >= rootTrees.length) {
@@ -2116,23 +2057,19 @@ const handleCloseFolder = useCallback(async () => {
     
     const folderToClose = rootTrees[index];
     
-    // Close any open files from this folder
     const filesToClose = openFiles.filter(f => f.path.startsWith(folderToClose.path));
     if (filesToClose.length > 0) {
       const fileIds = filesToClose.map(f => f.id);
       setOpenFiles(prev => prev.filter(f => !fileIds.includes(f.id)));
       
-      // If active file was closed, set new active file
       if (activeFileId && fileIds.includes(activeFileId)) {
         const remaining = openFiles.filter(f => !fileIds.includes(f.id));
         setActiveFileId(remaining.length > 0 ? remaining[remaining.length - 1].id : null);
       }
     }
     
-    // Remove the folder from workspace
     setRootTrees(prev => prev.filter((_, i) => i !== index));
     
-    // If only one folder left, update workspace
     if (rootTrees.length - 1 === 1) {
       const remainingRoot = rootTrees.filter((_, i) => i !== index);
       setWorkspace(remainingRoot[0].path);
@@ -2140,25 +2077,19 @@ const handleCloseFolder = useCallback(async () => {
     
     showToast(`Closed folder: ${folderToClose.name}`, 'success');
   } else {
-    // Single folder - close the entire workspace AND clear the session
     console.log('🔴 Closing single folder, clearing session...');
     
-    // Close all open files
     setOpenFiles([]);
     setActiveFileId(null);
     
-    // Clear the workspace
     setRootTrees([]);
     setCurrentWorkspaceFilePath(null);
     
-    // Clear expanded folders
     setExpandedFolders(new Set());
     
-    // ===== CLEAR WORKSPACE STORE =====
     clearWorkspace();
     console.log('[IDEWorkspace] Workspace cleared from store');
     
-    // CRITICAL: Clear the session so reopening IDE starts fresh
     await sessionService.clearSession();
     console.log('✅ Session cleared after closing folder');
     
@@ -2166,34 +2097,27 @@ const handleCloseFolder = useCallback(async () => {
   }
 }, [rootTrees, openFiles, activeFileId, showToast, clearWorkspace, setWorkspace]);
 
-  // New Window with Profile
   const handleNewWindowWithProfile = useCallback(() => {
     showToast('Profiles are not supported yet — opening a default new window.', 'info');
     window.electronAPI?.openNewWindow?.();
   }, [showToast]);
 
-  // Close Window
   const handleCloseWindow = useCallback(() => {
     window.electronAPI?.closeCurrentWindow?.();
   }, []);
 
-  // Exit App
   const handleExitApp = useCallback(() => {
     window.electronAPI?.exitApp?.();
   }, []);
 
-  // ===== RUN HANDLER - SMART RUN SYSTEM =====
   const handleRun = useCallback(async () => {
     console.log('[IDEWorkspace] Run button clicked - Smart Run System');
     
-    // Ensure terminal is open
     setIsTerminalOpen(true);
     
-    // Let the RunManager handle everything
     const session = await runCurrentFile();
     
     if (!session) {
-      // No runnable configuration found - show toast (terminal already shows the error)
       showToast('No runnable configuration found', 'info');
     } else {
       showToast(`Running: ${session.name}`, 'success');
@@ -2300,7 +2224,6 @@ const handleCloseFolder = useCallback(async () => {
     openFiles.filter((f) => f.isDirty).forEach((f) => handleSaveFile(f.id));
   }, [openFiles, handleSaveFile]);
 
-  // AFTER
 const closeTab = useCallback(
   (id: string) => {
     setOpenFiles((prev) => prev.filter((f) => f.id !== id));
@@ -2309,8 +2232,6 @@ const closeTab = useCallback(
       const nextActiveId = remaining.length > 0 ? remaining[remaining.length - 1].id : null;
       setActiveFileId(nextActiveId);
 
-      // If that was the last tab, the editor DOM node is about to unmount.
-      // Clear the stale refs so the next file opened gets a clean mount.
       if (nextActiveId === null) {
         editorRef.current = null;
         monacoRef.current = null;
@@ -2324,7 +2245,7 @@ const closeTab = useCallback(
   },
   [activeFileId, openFiles]
 );
-// ===== FIX: Monaco loses keyboard input after alt-tabbing away and back =====
+
 useEffect(() => {
   const handleWindowFocus = () => {
     const editor = getEditorInstance();
@@ -2350,7 +2271,6 @@ useEffect(() => {
     if (activeFileId) closeTab(activeFileId);
   }, [activeFileId, closeTab]);
 
-  // AFTER
 const handleCloseAllEditors = useCallback(() => {
   setOpenFiles([]);
   setActiveFileId(null);
@@ -2651,7 +2571,6 @@ const handleCloseAllEditors = useCallback(() => {
     [rootTrees, showToast]
   );
 
-  // ===== NEW UNTITLED FILE HANDLER =====
   const handleNewUntitledFile = useCallback(
     (extension: string = '', language: string = 'plaintext') => {
       const id = `untitled-${Date.now()}`;
@@ -2672,7 +2591,6 @@ const handleCloseAllEditors = useCallback(() => {
     []
   );
 
-  // ===== Check if we should create an untitled file on mount =====
   useEffect(() => {
     const shouldCreateUntitled = localStorage.getItem('createUntitledOnStart');
     if (shouldCreateUntitled === 'true') {
@@ -2868,7 +2786,6 @@ const handleCloseAllEditors = useCallback(() => {
     ];
   }, []);
 
-  // ===== EDITOR CLIPBOARD HANDLERS =====
   const handleUndo = useCallback(() => {
     const editor = getMonacoEditor();
     if (editor && typeof editor.trigger === 'function') {
@@ -2880,13 +2797,6 @@ const handleCloseAllEditors = useCallback(() => {
     }
   }, []);
 
-  // In IDEWorkspace.tsx - Add these handlers
-
-// ============================================================
-// TAB CONTEXT MENU HANDLERS
-// ============================================================
-
-// Toggle Pin Tab
 const handleTogglePinTab = useCallback((id: string) => {
   setOpenFiles(prev => 
     prev.map(f => 
@@ -2894,7 +2804,6 @@ const handleTogglePinTab = useCallback((id: string) => {
     )
   );
   
-  // Re-sort: pinned tabs first
   setOpenFiles(prev => {
     const pinned = prev.filter(f => f.isPinned);
     const unpinned = prev.filter(f => !f.isPinned);
@@ -2902,27 +2811,22 @@ const handleTogglePinTab = useCallback((id: string) => {
   });
 }, []);
 
-// Close Other Tabs
 const handleCloseOtherTabs = useCallback((id: string) => {
   setOpenFiles(prev => prev.filter(f => f.id === id || f.isPinned));
 }, []);
 
-// Close Tabs to Right
 const handleCloseTabsToRight = useCallback((index: number) => {
   setOpenFiles(prev => prev.slice(0, index + 1));
 }, []);
 
-// Close Saved Tabs
 const handleCloseSavedTabs = useCallback(() => {
   setOpenFiles(prev => prev.filter(f => f.isDirty || f.isPinned));
 }, []);
 
-// Close All Tabs
 const handleCloseAllTabs = useCallback(() => {
   setOpenFiles(prev => prev.filter(f => f.isDirty || f.isPinned));
 }, []);
 
-// Split Right
 const handleSplitRight = useCallback((id: string) => {
   const file = openFiles.find(f => f.id === id);
   if (!file) {
@@ -2933,32 +2837,27 @@ const handleSplitRight = useCallback((id: string) => {
   console.log('[Split Right]', file.path);
   showToast(`Split view for ${file.name}`, 'info');
   
-  // Dispatch event for layout manager
   const event = new CustomEvent('splitEditor', { 
     detail: { fileId: id, direction: 'right' } 
   });
   window.dispatchEvent(event);
 }, [openFiles, showToast]);
 
-// Add File to Chat
 const handleAddFileToChat = useCallback((path: string) => {
   console.log('[Add File to Chat]', path);
   setIsAICollapsed(false);
   showToast(`Added ${path.split(/[/\\]/).pop()} to chat`, 'success');
   
-  // Dispatch event to chat panel
   const event = new CustomEvent('addFileToChat', { 
     detail: { path } 
   });
   window.dispatchEvent(event);
 }, [showToast]);
 
-// Find File References
 const handleFindFileReferences = useCallback((path: string) => {
   console.log('[Find File References]', path);
   showToast(`Searching references for ${path.split(/[/\\]/).pop()}...`, 'info');
   
-  // Dispatch event to search panel
   const event = new CustomEvent('findReferences', { 
     detail: { path } 
   });
@@ -3112,7 +3011,6 @@ const handleFindFileReferences = useCallback((path: string) => {
   const handleEditorMount = useCallback((editor: any, monaco: any) => {
     editorRef.current = editor;
     monacoRef.current = monaco;
-    // Update state to trigger re-render of Sidebar
     setActiveEditorState(editor);
     setActiveMonacoState(monaco);
     if (typeof window !== 'undefined') {
@@ -3255,13 +3153,11 @@ const handleFindFileReferences = useCallback((path: string) => {
         handleOpenCloneModal();
       }
 
-      // ===== GO TO LINE (Ctrl+G) - NOW USES MODAL =====
       if (ctrl && e.key === 'g' && !shift) {
         e.preventDefault();
         const currentLine = editorStatus.position?.lineNumber || 1;
         const editor = getMonacoEditor();
         
-        // Get current file name
         const activeFile = openFiles.find(f => f.id === activeFileId);
         setCurrentFileName(activeFile?.name);
         
@@ -3278,7 +3174,6 @@ const handleFindFileReferences = useCallback((path: string) => {
 
       if (e.key === 'F5' && !ctrl && !shift) {
         e.preventDefault();
-        // Use the new smart run system
         handleRun();
       }
 
@@ -3417,10 +3312,6 @@ const handleFindFileReferences = useCallback((path: string) => {
 
   const shouldShowCollaboration = mainPanelView === 'collaboration';
 
-  // ============================================================
-  // STATUS BAR HANDLERS - UPDATED WITH MODALS
-  // ============================================================
-
   const handleIndentSizeChange = useCallback(
     (size: number) => {
       setCurrentIndentSize(size);
@@ -3496,13 +3387,11 @@ const handleFindFileReferences = useCallback((path: string) => {
     showToast('No new notifications', 'info');
   }, [showToast]);
 
-  // ===== POSITION CLICK - USING MODAL =====
   const handlePositionClick = useCallback(() => {
     console.log('📋 Position clicked');
     const currentLine = editorStatus.position?.lineNumber || 1;
     const editor = getMonacoEditor();
     
-    // Get current file name
     const activeFile = openFiles.find(f => f.id === activeFileId);
     setCurrentFileName(activeFile?.name);
     
@@ -3517,7 +3406,6 @@ const handleFindFileReferences = useCallback((path: string) => {
     setShowGoToLineModal(true);
   }, [editorStatus.position, getMonacoEditor, openFiles, activeFileId]);
 
-  // ===== GO TO LINE CONFIRM =====
   const handleGoToLineConfirm = useCallback((line: number) => {
     const editor = getMonacoEditor();
     if (editor && typeof editor.setPosition === 'function') {
@@ -3539,13 +3427,6 @@ const handleFindFileReferences = useCallback((path: string) => {
     setShowLanguageModal(true);
   }, []);
 
-  // ============================================================
-  // FIX: this now also writes the chosen language back into
-  // `openFiles[]` (not just the Monaco model + local state). Without
-  // this, the sync effect above would silently overwrite a manual
-  // choice the next time openFiles/activeFileId changed (e.g. switching
-  // tabs away and back to the same file).
-  // ============================================================
   const handleLanguageModalConfirm = useCallback((lang: string) => {
     const editor = getMonacoEditor();
     if (editor && typeof editor.getModel === 'function') {
@@ -3617,7 +3498,6 @@ const handleFindFileReferences = useCallback((path: string) => {
     setShowEncodingModal(false);
   }, [showToast]);
 
-  // ===== CREATE TERMINAL WHEN WORKSPACE IS SET =====
   useEffect(() => {
     if (workspacePath && terminals.length === 0) {
       console.log('[IDEWorkspace] Workspace set, creating initial terminal:', workspacePath);
@@ -3646,6 +3526,404 @@ const handleFindFileReferences = useCallback((path: string) => {
       delete (window as any).debugRecentFiles;
     };
   }, [debugRecentFiles]);
+
+  // ============================================================
+  // DIAGNOSTICS SYSTEM (rewrite of Bug #1-#8, #19, #22, #26, #27)
+  // ============================================================
+  // Single source of truth: `diagnosticProblems`. Collected directly from
+  // Monaco's models/markers — NEVER from matching one active editor's model
+  // against openFiles (that was the "No problems found" bug).
+  const [diagnosticProblems, setDiagnosticProblems] = useState<DiagnosticProblem[]>([]);
+
+  const collectMonacoDiagnostics = useCallback((): DiagnosticProblem[] => {
+    const monaco = getMonacoInstance();
+    if (!monaco || !monaco.editor) {
+      // Monaco not mounted yet — safe to return empty, no throw (Bug #6).
+      return [];
+    }
+
+    let models: any[] = [];
+    try {
+      models = monaco.editor.getModels() || [];
+    } catch (e) {
+      console.warn('[Diagnostics] Failed to get models:', e);
+      return [];
+    }
+
+    const problems: DiagnosticProblem[] = [];
+    const seen = new Set<string>();
+
+    for (const model of models) {
+      // Guard against models Monaco has already disposed (Bug #19).
+      try {
+        if (typeof model.isDisposed === 'function' && model.isDisposed()) continue;
+      } catch {
+        continue;
+      }
+
+      let markers: any[] = [];
+      try {
+        markers = monaco.editor.getModelMarkers({ resource: model.uri }) || [];
+      } catch (e) {
+        continue;
+      }
+      if (markers.length === 0) continue;
+
+      const modelPath = (model.uri && (model.uri.path || model.uri.toString())) || '';
+      const normalizedModelPath = normalizeDiagnosticPath(modelPath);
+
+      // Resolve filePath/fileName against known openFiles (Bug #2, #3).
+      const matchedFile = openFilesRef.current.find(
+        (f) => f.path && normalizeDiagnosticPath(f.path) === normalizedModelPath
+      );
+
+      const filePath = matchedFile ? matchedFile.path : modelPath;
+      const fileName = matchedFile
+        ? matchedFile.name
+        : modelPath.split(/[/\\]/).pop() || modelPath || 'Untitled';
+
+      for (const marker of markers) {
+        // Severity mapping (Bug #4): Error/Warning/Info map directly,
+        // Hint is folded into 'info' to stay compatible with the existing UI.
+        let severity: 'error' | 'warning' | 'info';
+        switch (marker.severity) {
+          case monaco.MarkerSeverity.Error:
+            severity = 'error';
+            break;
+          case monaco.MarkerSeverity.Warning:
+            severity = 'warning';
+            break;
+          case monaco.MarkerSeverity.Info:
+            severity = 'info';
+            break;
+          case monaco.MarkerSeverity.Hint:
+          default:
+            severity = 'info';
+            break;
+        }
+
+        // ===== FIX: preserve the FULL diagnostic range, not just the
+        // start position, so click-to-navigate can select/highlight
+        // exactly what Monaco's squiggly underline covers. =====
+        const line = marker.startLineNumber ?? 1;
+        const column = marker.startColumn ?? 1;
+        const endLine = marker.endLineNumber ?? line;
+        const endColumn = marker.endColumn ?? column + 1;
+        const message = marker.message ?? '';
+
+        // Dedupe key (Bug #8) — now includes end position so two markers
+        // that share a start but differ in range are never collapsed
+        // into one.
+        const key = `${normalizedModelPath}:${line}:${column}:${endLine}:${endColumn}:${severity}:${message}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        problems.push({
+          filePath,
+          fileName,
+          line,
+          column,
+          endLine,
+          endColumn,
+          message,
+          severity,
+          source: marker.source || (marker as any).owner || undefined,
+        });
+      }
+    }
+
+    // Sort: errors -> warnings -> info, then file path, line, column (Bug #8).
+    const severityRank: Record<string, number> = { error: 0, warning: 1, info: 2 };
+    problems.sort((a, b) => {
+      const sevDiff = severityRank[a.severity] - severityRank[b.severity];
+      if (sevDiff !== 0) return sevDiff;
+      const pathDiff = a.filePath.localeCompare(b.filePath);
+      if (pathDiff !== 0) return pathDiff;
+      if (a.line !== b.line) return a.line - b.line;
+      return a.column - b.column;
+    });
+
+    return problems;
+  }, [getMonacoInstance]);
+
+  const refreshDiagnostics = useCallback(() => {
+    setDiagnosticProblems(collectMonacoDiagnostics());
+  }, [collectMonacoDiagnostics]);
+
+  // Attach/re-attach the marker listener whenever the Monaco instance
+  // changes (i.e. on editor mount). Bounded retry while Monaco hasn't
+  // loaded yet (Bug #6, #27); proper dispose on cleanup (Bug #5, #26) so
+  // we never accumulate duplicate listeners across renders.
+  useEffect(() => {
+    let disposable: any = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+
+    const attach = () => {
+      if (cancelled) return;
+      const monaco = getMonacoInstance();
+      if (monaco && monaco.editor) {
+        // Initial collection as soon as Monaco is available (Bug #27).
+        refreshDiagnostics();
+        try {
+          disposable = monaco.editor.onDidChangeMarkers(() => {
+            refreshDiagnostics();
+          });
+        } catch (e) {
+          console.warn('[Diagnostics] Failed to subscribe to marker changes:', e);
+        }
+      } else {
+        retryTimer = setTimeout(attach, 300);
+      }
+    };
+
+    attach();
+
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      if (disposable && typeof disposable.dispose === 'function') {
+        disposable.dispose();
+      }
+    };
+  }, [activeMonacoState, getMonacoInstance, refreshDiagnostics]);
+
+  // Also refresh when files are opened/closed — this catches the case where
+  // Monaco disposes a model on close without necessarily firing
+  // onDidChangeMarkers, so stale entries don't linger (Bug #7, #17, #19).
+  useEffect(() => {
+    refreshDiagnostics();
+  }, [openFiles.length, refreshDiagnostics]);
+
+  // Single source of truth for BOTH the Problems panel and the StatusBar
+  // counters (Bug #11) — nobody else computes error/warning counts.
+  const diagnosticErrorCount = useMemo(
+    () => diagnosticProblems.filter((p) => p.severity === 'error').length,
+    [diagnosticProblems]
+  );
+  const diagnosticWarningCount = useMemo(
+    () => diagnosticProblems.filter((p) => p.severity === 'warning').length,
+    [diagnosticProblems]
+  );
+
+  // ============================================================
+  // DIAGNOSTIC HIGHLIGHT DECORATION (VS Code-style click highlight)
+  // ============================================================
+  // Tracks the decoration IDs from the LAST applied highlight, plus the
+  // editor instance they were applied to, so they can be cleared/replaced
+  // cleanly no matter which tab/editor they're currently sitting on.
+  // This is a purely visual, ephemeral overlay: it never touches the
+  // source document, and it never touches Monaco's own squiggly-underline
+  // marker decorations (those come from monaco.editor.setModelMarkers via
+  // language services, a completely separate decoration channel).
+  const diagnosticDecorationRef = useRef<string[]>([]);
+  const diagnosticDecorationEditorRef = useRef<any>(null);
+
+  const clearDiagnosticDecoration = useCallback(() => {
+    const editor = diagnosticDecorationEditorRef.current;
+    if (editor && diagnosticDecorationRef.current.length > 0) {
+      try {
+        if (typeof editor.deltaDecorations === 'function') {
+          editor.deltaDecorations(diagnosticDecorationRef.current, []);
+        } else {
+          const model = typeof editor.getModel === 'function' ? editor.getModel() : null;
+          if (model && typeof model.deltaDecorations === 'function') {
+            model.deltaDecorations(diagnosticDecorationRef.current, []);
+          }
+        }
+      } catch (e) {
+        // Editor/model may already be disposed (tab closed, etc) — safe to ignore.
+      }
+    }
+    diagnosticDecorationRef.current = [];
+    diagnosticDecorationEditorRef.current = null;
+  }, []);
+
+  // Clear the decoration whenever the active file changes, so a highlight
+  // never lingers on a tab the user has navigated away from.
+  useEffect(() => {
+    clearDiagnosticDecoration();
+  }, [activeFileId, clearDiagnosticDecoration]);
+
+  // Clear on unmount too.
+  useEffect(() => {
+    return () => {
+      clearDiagnosticDecoration();
+    };
+  }, [clearDiagnosticDecoration]);
+
+  const applyDiagnosticDecoration = useCallback(
+    (editor: any, monaco: any, problem: DiagnosticProblem) => {
+      if (!editor || !monaco || typeof editor.deltaDecorations !== 'function') return;
+
+      const startLine = problem.line;
+      const startColumn = problem.column;
+      const endLine = problem.endLine ?? problem.line;
+      const endColumn = problem.endColumn ?? problem.column + 1;
+
+      // Only one problem is ever highlighted at a time — always clear
+      // whatever was there before applying the new one.
+      clearDiagnosticDecoration();
+
+      try {
+        const decorationClass =
+          problem.severity === 'error'
+            ? 'diagnostic-highlight-error'
+            : problem.severity === 'warning'
+              ? 'diagnostic-highlight-warning'
+              : 'diagnostic-highlight-info';
+
+        const newIds = editor.deltaDecorations(
+          [],
+          [
+            {
+              range: new monaco.Range(startLine, startColumn, endLine, endColumn),
+              options: {
+                className: decorationClass,
+                isWholeLine: false,
+                stickiness:
+                  monaco.editor?.TrackedRangeStickiness?.NeverGrowsWhenTypingAtEdges ?? 1,
+              },
+            },
+          ]
+        );
+
+        diagnosticDecorationRef.current = newIds;
+        diagnosticDecorationEditorRef.current = editor;
+      } catch (e) {
+        console.warn('[Diagnostics] Failed to apply highlight decoration:', e);
+      }
+    },
+    [clearDiagnosticDecoration]
+  );
+
+  // ===== HANDLE PROBLEM CLICK - Navigate to file, line, column, SELECT the
+  // exact diagnostic range, scroll it into the center, apply a temporary
+  // highlight decoration, and focus the editor. Monaco's own squiggly
+  // underline markers are never touched. (Bug #13, #14 + VS Code-style
+  // click highlighting) =====
+  const handleProblemClick = useCallback(
+    (filePath: string, line: number, column?: number) => {
+      // BottomPanel only forwards (filePath, line, column); look up the
+      // matching problem here to recover its end position for the range
+      // select/highlight/reveal calls below.
+      const normalizedClickTarget = normalizeDiagnosticPath(filePath);
+      const matchedProblem = diagnosticProblems.find(
+        (p) =>
+          normalizeDiagnosticPath(p.filePath) === normalizedClickTarget &&
+          p.line === line &&
+          (column === undefined || p.column === column)
+      );
+
+      const targetColumn = column ?? matchedProblem?.column ?? 1;
+      const targetEndLine = matchedProblem?.endLine ?? line;
+      const targetEndColumn = matchedProblem?.endColumn ?? targetColumn + 1;
+
+      const normalizedTarget = normalizedClickTarget;
+
+      // Activate the tab if it's already open; otherwise open it (Bug #14,
+      // "do not create duplicate tabs").
+      const alreadyOpen = openFilesRef.current.find(
+        (f) => f.path && normalizeDiagnosticPath(f.path) === normalizedTarget
+      );
+
+      if (alreadyOpen) {
+        setActiveFileId(alreadyOpen.id);
+      } else {
+        handleOpenFileByPath(filePath);
+      }
+
+      // Wait until the correct model is actually the active editor's model
+      // before navigating — bounded retries instead of a single blind
+      // setTimeout, so slow file reads / editor mounts don't lose the jump.
+      let attempts = 0;
+      const maxAttempts = 30;
+
+      const tryNavigate = () => {
+        attempts += 1;
+        const editor = getEditorInstance();
+        const monaco = getMonacoInstance();
+
+        const isTargetActive =
+          !!editor &&
+          typeof editor.getModel === 'function' &&
+          (() => {
+            const model = editor.getModel();
+            if (!model || !model.uri) return false;
+            return normalizeDiagnosticPath(model.uri.path || '') === normalizedTarget;
+          })();
+
+        if (isTargetActive && editorPanelRef.current) {
+          try {
+            // 1 & 2. Select the exact diagnostic range (also positions the
+            // cursor at the selection).
+            if (typeof editor.setSelection === 'function') {
+              editor.setSelection({
+                startLineNumber: line,
+                startColumn: targetColumn,
+                endLineNumber: targetEndLine,
+                endColumn: targetEndColumn,
+              });
+            } else if (typeof editor.setPosition === 'function') {
+              editor.setPosition({ lineNumber: line, column: targetColumn });
+            }
+
+            // 3. Scroll the range into the center of the editor.
+            if (typeof editor.revealRangeInCenter === 'function') {
+              editor.revealRangeInCenter({
+                startLineNumber: line,
+                startColumn: targetColumn,
+                endLineNumber: targetEndLine,
+                endColumn: targetEndColumn,
+              });
+            } else if (typeof editorPanelRef.current.goToLine === 'function') {
+              editorPanelRef.current.goToLine(line);
+            }
+
+            // 4. Apply the temporary, non-destructive highlight decoration.
+            // This never touches Monaco's own squiggly diagnostic markers,
+            // which remain visible underneath/alongside it.
+            const problemForHighlight: DiagnosticProblem =
+              matchedProblem ?? {
+                filePath,
+                fileName: filePath.split(/[/\\]/).pop() || filePath,
+                line,
+                column: targetColumn,
+                endLine: targetEndLine,
+                endColumn: targetEndColumn,
+                message: '',
+                severity: 'info',
+              };
+
+            if (monaco) {
+              applyDiagnosticDecoration(editor, monaco, problemForHighlight);
+            }
+
+            // 5. Focus the editor.
+            if (typeof editor.focus === 'function') {
+              editor.focus();
+            }
+          } catch (e) {
+            console.warn('[Diagnostics] Failed to select/highlight range:', e);
+          }
+          return;
+        }
+
+        if (attempts < maxAttempts) {
+          setTimeout(tryNavigate, 100);
+        }
+      };
+
+      setTimeout(tryNavigate, 100);
+    },
+    [
+      handleOpenFileByPath,
+      getEditorInstance,
+      getMonacoInstance,
+      diagnosticProblems,
+      applyDiagnosticDecoration,
+    ]
+  );
 
   return (
     <div className="h-full w-full flex flex-col bg-background text-primary overflow-hidden">
@@ -3773,12 +4051,9 @@ const handleFindFileReferences = useCallback((path: string) => {
           activeFileInfo={activeFileInfo}
           activeEditor={getEditorInstance()}
           activeMonaco={getMonacoInstance()}
-          // ===== Pass onOpenDiff for Timeline with proper signature =====
           onOpenDiff={handleOpenDiff}
           onOpenFile={handleOpenFileByPath}
-          // ===== Unsaved-dot indicator: derived from openFiles[].isDirty =====
           unsavedFileIds={dirtyFileIds}
-          // ===== Open Editors section: derived from openFiles state =====
           openTabs={openFiles.map((f) => ({ id: f.id, name: f.name, path: f.path }))}
           onCloseTab={closeTab}
         />
@@ -3885,7 +4160,16 @@ const handleFindFileReferences = useCallback((path: string) => {
 
           {isTerminalOpen && (
             <div className="flex-shrink-0 overflow-visible" style={{ maxHeight: "40%" }}>
-              <BottomPanel onClose={() => setIsTerminalOpen(false)} />
+              {/* ===== FIX (Bug #9, #10): activeTab/onTabChange wired so
+                  IDEWorkspace's `activeBottomPanel` state is the single
+                  source of truth for which bottom-panel tab is showing. ===== */}
+              <BottomPanel
+                onClose={() => setIsTerminalOpen(false)}
+                problems={diagnosticProblems}
+                onProblemClick={handleProblemClick}
+                activeTab={activeBottomPanel}
+                onTabChange={setActiveBottomPanel}
+              />
             </div>
           )}
         </div>
@@ -3911,8 +4195,11 @@ const handleFindFileReferences = useCallback((path: string) => {
       </div>
 
       <StatusBar
-        errors={editorStatus.errors}
-        warnings={editorStatus.warnings}
+        // ===== FIX (Bug #11): sourced from diagnosticProblems, the SAME
+        // collection the Problems panel renders — never independently
+        // computed, so these two can't disagree. =====
+        errors={diagnosticErrorCount}
+        warnings={diagnosticWarningCount}
         position={editorStatus.position}
         indentSize={currentIndentSize}
         encoding={currentEncoding}
@@ -3922,6 +4209,10 @@ const handleFindFileReferences = useCallback((path: string) => {
         isConnected={isConnected}
         onGoLiveClick={handleCollaborationClick}
         onProblemsClick={() => {
+          // ===== FIX (Bug #10): sets the SAME state that flows into
+          // <BottomPanel activeTab={...}>, so this click is guaranteed
+          // to actually switch the visible tab, not just a variable
+          // BottomPanel never reads. =====
           setIsTerminalOpen(true);
           setActiveBottomPanel('problems');
         }}
@@ -3983,7 +4274,6 @@ const handleFindFileReferences = useCallback((path: string) => {
         cloneProgress={cloneProgress}
       />
 
-      {/* ===== NEW MODALS ===== */}
       <IndentSizeModal
         isOpen={showIndentModal}
         currentSize={currentIndentSize}
@@ -4012,7 +4302,6 @@ const handleFindFileReferences = useCallback((path: string) => {
         onConfirm={handleEolModalConfirm}
       />
 
-      {/* ===== GO TO LINE MODAL ===== */}
       <GoToLineModal
         isOpen={showGoToLineModal}
         onClose={() => setShowGoToLineModal(false)}
