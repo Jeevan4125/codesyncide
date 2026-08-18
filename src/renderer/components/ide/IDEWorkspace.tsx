@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState, useRef, useMemo } from 'react';
 import { useAuth } from '../AuthContext';
-import Sidebar from './Sidebar';
+import Sidebar, { type SidebarTab } from './Sidebar';
 import MenuBar from './MenuBar';
 import { languageFromFileName, type OpenFile, type EditorPanelHandle } from './EditorPanel';
 import VirtualTabHost from './EditorManager/VirtualTabHost';
@@ -13,6 +13,9 @@ import GuestModal from './GuestModal';
 import ToastContainer, { type ToastData } from './Toast';
 import { AISidebar } from '../../modules/ai-assistant';
 import type { FileTreeNode, RecentFile } from '../../electron.d';
+import HubSidebar from '../hub/HubSidebar';
+// REMOVE THIS IMPORT - we'll define HubTab locally to avoid conflict
+// import type { HubTab } from '../hub/CodeSyncHub';
 import {
   prettierService,
   isFormattableFile,
@@ -82,6 +85,14 @@ import { useTerminalStore, PanelTab } from '../../store/terminalStore';
 
 // ===== RUN SYSTEM IMPORTS =====
 import { useRunSystem } from '../../hooks/useRunSystem';
+
+// ===== CODESYNC HUB IMPORTS =====
+import CodeSyncHub from '../hub/CodeSyncHub';
+import { notificationService } from '../../services/notificationService';
+import { useNotificationStore } from '../../store/notificationStore';
+
+// ===== DEFINE HubTab LOCALLY to avoid import conflict =====
+export type HubTab = 'overview' | 'project-map' | 'time-machine' | 'tasks' | 'analytics' | 'activity' | 'snapshots' | 'settings';
 
 // ===== IMAGE EXTENSION DETECTION =====
 const IMAGE_EXTENSIONS = new Set([
@@ -355,6 +366,9 @@ const IDEWorkspace: React.FC = () => {
   const [isRestoringSession, setIsRestoringSession] = useState(true);
   const [sessionRestored, setSessionRestored] = useState(false);
   const sessionRestoreAttempted = useRef(false);
+
+  // ===== CODESYNC HUB STATE =====
+  const [activeHubTab, setActiveHubTab] = useState<HubTab>('overview');
 
   // ===== ACTIVE FILE INFO FOR OUTLINE & TIMELINE =====
   const activeFileInfo = useMemo(() => {
@@ -1478,6 +1492,9 @@ const handleOpenFileByPath = useCallback(
         setExpandedFolders(new Set([newTree.id]));
         await loadRecentFiles();
         showToast(`Opened folder: ${newTree.name}`, 'success');
+        
+        // ===== ADD NOTIFICATION =====
+        notificationService.notifyProjectOpened(newTree.name);
       } else {
         console.error('Failed to read folder:', result.error);
         showToast(result.error ?? 'Failed to open folder', 'error');
@@ -2143,6 +2160,46 @@ const handleCloseFolder = useCallback(async () => {
     }
   }, [openFiles]);
 
+  // ===== NOTIFICATION SERVICE INTEGRATION =====
+  // Sidebar tab state for CodeSync Hub
+  const [activeSidebarTab, setActiveSidebarTab] = useState<SidebarTab>('explorer');
+  const lastErrorNotifiedRef = useRef<string>('');
+
+  // Listen for navigation events from notifications
+  useEffect(() => {
+    const handleNavigate = (event: CustomEvent) => {
+      const { target } = event.detail;
+      if (target === 'problems-panel') {
+        setIsTerminalOpen(true);
+        setActiveBottomPanel('problems');
+      } else if (target === 'activity') {
+        // Navigate to Hub activity tab
+        const hubEvent = new CustomEvent('codesync-hub-navigate', {
+          detail: { tab: 'activity' }
+        });
+        window.dispatchEvent(hubEvent);
+      }
+    };
+
+    window.addEventListener('codesync-navigate', handleNavigate as EventListener);
+    return () => {
+      window.removeEventListener('codesync-navigate', handleNavigate as EventListener);
+    };
+  }, []);
+
+  // Listen for toast events from CodeSync Hub
+  useEffect(() => {
+    const handleShowToast = (event: CustomEvent) => {
+      const { message, type } = event.detail;
+      showToast(message, type);
+    };
+
+    window.addEventListener('showToast', handleShowToast as EventListener);
+    return () => {
+      window.removeEventListener('showToast', handleShowToast as EventListener);
+    };
+  }, [showToast]);
+
   const handleSaveFile = useCallback(
     async (id: string) => {
       const api = window.electronAPI;
@@ -2212,6 +2269,9 @@ const handleCloseFolder = useCallback(async () => {
         if (isPrettierConfigFile(file.path)) {
           invalidatePrettierConfigCache();
         }
+        
+        // ===== ADD NOTIFICATION =====
+        notificationService.notifyFileSaved(file.name);
       } else {
         console.error('Failed to save file:', result.error);
         showToast(`Failed to save ${file.name}`, 'error');
@@ -3706,6 +3766,29 @@ const handleFindFileReferences = useCallback((path: string) => {
     [diagnosticProblems]
   );
 
+  // ===== BUILD ERROR NOTIFICATIONS =====
+  // Placed here (after diagnosticProblems is declared and populated) so
+  // TypeScript's control-flow / temporal-dead-zone analysis is satisfied —
+  // this useEffect reads diagnosticProblems, which must already exist.
+  useEffect(() => {
+    const errors = diagnosticProblems.filter(p => p.severity === 'error');
+    if (errors.length > 0) {
+      // Check if there's a new error we haven't notified about
+      const lastError = errors[0];
+      const key = `${lastError.filePath}:${lastError.line}`;
+      if (lastErrorNotifiedRef.current !== key) {
+        lastErrorNotifiedRef.current = key;
+        notificationService.notifyBuildError(
+          lastError.fileName || lastError.filePath.split(/[/\\]/).pop() || 'unknown',
+          lastError.message
+        );
+      }
+    } else {
+      // Clear the last error when errors are fixed
+      lastErrorNotifiedRef.current = '';
+    }
+  }, [diagnosticProblems]);
+
   // ============================================================
   // DIAGNOSTIC HIGHLIGHT DECORATION (VS Code-style click highlight)
   // ============================================================
@@ -4056,6 +4139,13 @@ const handleFindFileReferences = useCallback((path: string) => {
           unsavedFileIds={dirtyFileIds}
           openTabs={openFiles.map((f) => ({ id: f.id, name: f.name, path: f.path }))}
           onCloseTab={closeTab}
+          onTabChange={setActiveSidebarTab}
+          hubContent={
+            <HubSidebar 
+              activeTab={activeHubTab} 
+              onTabChange={setActiveHubTab} 
+            />
+          }
         />
 
         <div className="flex-1 flex flex-col overflow-hidden min-w-0 min-h-0">
@@ -4103,6 +4193,8 @@ const handleFindFileReferences = useCallback((path: string) => {
               >
                 {shouldShowCollaboration ? (
                   <CollaborationPage />
+                ) : activeSidebarTab === 'hub' ? (
+                  <CodeSyncHub activeTab={activeHubTab} />
                 ) : (
                   <VirtualTabHost
                     ref={editorPanelRef}
@@ -4160,9 +4252,6 @@ const handleFindFileReferences = useCallback((path: string) => {
 
           {isTerminalOpen && (
             <div className="flex-shrink-0 overflow-visible" style={{ maxHeight: "40%" }}>
-              {/* ===== FIX (Bug #9, #10): activeTab/onTabChange wired so
-                  IDEWorkspace's `activeBottomPanel` state is the single
-                  source of truth for which bottom-panel tab is showing. ===== */}
               <BottomPanel
                 onClose={() => setIsTerminalOpen(false)}
                 problems={diagnosticProblems}
@@ -4195,9 +4284,6 @@ const handleFindFileReferences = useCallback((path: string) => {
       </div>
 
       <StatusBar
-        // ===== FIX (Bug #11): sourced from diagnosticProblems, the SAME
-        // collection the Problems panel renders — never independently
-        // computed, so these two can't disagree. =====
         errors={diagnosticErrorCount}
         warnings={diagnosticWarningCount}
         position={editorStatus.position}
@@ -4209,10 +4295,6 @@ const handleFindFileReferences = useCallback((path: string) => {
         isConnected={isConnected}
         onGoLiveClick={handleCollaborationClick}
         onProblemsClick={() => {
-          // ===== FIX (Bug #10): sets the SAME state that flows into
-          // <BottomPanel activeTab={...}>, so this click is guaranteed
-          // to actually switch the visible tab, not just a variable
-          // BottomPanel never reads. =====
           setIsTerminalOpen(true);
           setActiveBottomPanel('problems');
         }}

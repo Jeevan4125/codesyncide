@@ -25,6 +25,8 @@ import {
   Play,
   Terminal,
   type LucideIcon,
+  // ===== NEW: Hub icon =====
+  Zap,
 } from "lucide-react";
 import FileExplorer, { FileItem, type OpenEditorTab } from "./FileExplorer";
 import SearchPanel from "./SearchPanel";
@@ -34,13 +36,15 @@ import { useCollaboration } from "../../modules/team-collaboration";
 import type { ActiveFileInfo } from "./Outline";
 import BreakpointManager, { Breakpoint } from "./BreakpointManager";
 
+// ===== NEW: Export SidebarTab with "hub" =====
 export type SidebarTab =
   | "explorer"
   | "search"
   | "source"
   | "run"
   | "collaboration"
-  | "settings";
+  | "settings"
+  | "hub";
 
 interface SidebarProps {
   isOpen: boolean;
@@ -106,13 +110,7 @@ interface SidebarProps {
   activeMonaco?: typeof monacoEditor | null;
 
   // ===== Timeline diff / open-file props =====
-  /**
-   * Called when the user clicks a "save" entry in Timeline.
-   * Opens a diff view with old ↔ new content.
-   * Signature matches Timeline component's onOpenDiff.
-   */
   onOpenDiff?: (filePath: string, fileName: string, oldContent: string, newContent: string, label: string) => void;
-  /** Called when a Timeline undo/redo entry is clicked — opens the file as a normal tab. */
   onOpenFile?: (filePath: string) => void;
   registerSaveRecorder?: (recordSave: (filePath: string, newContent: string) => void) => void;
 
@@ -123,6 +121,9 @@ interface SidebarProps {
   openTabs?: OpenEditorTab[];
   /** NEW: called when the user closes a tab from the "Open Editors" list. */
   onCloseTab?: (fileId: string) => void;
+
+  // ===== NEW: CodeSync Hub content =====
+  hubContent?: React.ReactNode;
 }
 
 interface TabDef {
@@ -132,7 +133,8 @@ interface TabDef {
   tooltip: string;
 }
 
-const DEFAULT_TAB_ORDER: SidebarTab[] = ["explorer", "search", "source", "run", "collaboration"];
+// ===== NEW: Add "hub" to default tab order =====
+const DEFAULT_TAB_ORDER: SidebarTab[] = ["explorer", "search", "source", "run", "collaboration", "hub"];
 const TAB_ORDER_STORAGE_KEY = "sidebar.tabOrder";
 
 const panelContainerStyle: React.CSSProperties = {
@@ -228,6 +230,9 @@ const Sidebar: React.FC<SidebarProps> = ({
   // ===== Open Editors prop =====
   openTabs,
   onCloseTab,
+
+  // ===== NEW: Hub content =====
+  hubContent,
 }) => {
   const { user, isGuest, logout } = useAuth();
   const navigate = useNavigate();
@@ -417,6 +422,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     pointerDownPos.current = null;
   }, []);
 
+  // ===== NEW: Add "hub" to allTabDefs =====
   const allTabDefs: Record<SidebarTab, TabDef> = {
     explorer: { id: "explorer", icon: FolderTree, label: "Explorer", tooltip: "Explorer (Ctrl+Shift+E)" },
     search: { id: "search", icon: Search, label: "Search", tooltip: "Search (Ctrl+Shift+F)" },
@@ -424,6 +430,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     run: { id: "run", icon: Play, label: "Run and Debug", tooltip: "Run and Debug (Ctrl+Shift+D)" },
     collaboration: { id: "collaboration", icon: Users, label: "Collaboration", tooltip: "Collaboration (Ctrl+Shift+C)" },
     settings: { id: "settings", icon: Settings, label: "Settings", tooltip: "Settings (Ctrl+ ,)" },
+    hub: { id: "hub", icon: Zap, label: "CodeSync Hub", tooltip: "CodeSync Hub" },
   };
 
   const mainTabs: TabDef[] = tabOrder.map((id) => allTabDefs[id]).filter(Boolean);
@@ -1254,6 +1261,23 @@ const Sidebar: React.FC<SidebarProps> = ({
               </div>
             </div>
           )}
+
+{/* ===== CodeSync Hub Sidebar Navigation ===== */}
+{activeTab === "hub" && (
+  <div className="h-full flex flex-col" style={panelContainerStyle}>
+    <div
+      className="flex items-center justify-between px-4 py-2 flex-shrink-0"
+      style={panelHeaderStyle}
+    >
+      <span className="text-[11px] font-semibold tracking-wide uppercase text-[var(--vsc-descriptionForeground)]/80">
+        ⚡ CodeSync Hub
+      </span>
+    </div>
+    <div className="flex-1 overflow-y-auto">
+      {hubContent}
+    </div>
+  </div>
+)}
 
           {activeTab === "settings" && (
             <div className="p-3 space-y-4">

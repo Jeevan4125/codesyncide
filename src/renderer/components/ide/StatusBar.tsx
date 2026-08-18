@@ -17,6 +17,8 @@ import {
   ChevronDown,
   Trash2,
   List,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import BreakpointManager from './BreakpointManager';
 import LanguageModal from './LanguageModal';
@@ -58,10 +60,28 @@ export interface StatusBarProps {
   onClearBreakpoints?: () => void;
   onViewBreakpoints?: () => void;
   onBreakpointClick?: (filePath: string, line: number) => void;
+  // ===== READ-ONLY TOGGLE PROPS (NEW) =====
+  // Controlled from outside (IDEWorkspace) if provided; otherwise this
+  // component manages its own local state and talks to Monaco directly,
+  // same fallback pattern used by every other status bar control here.
+  isReadOnly?: boolean;
+  onReadOnlyToggle?: (next: boolean) => void;
 }
 
 // Helper function to get Monaco editor instance
+// ===== FIXED: check window.__activeEditor FIRST. This is the reliable
+// source set by EditorPanel's handleEditorMount and IDEWorkspace's
+// handleEditorMount (and cleared on unmount/tab-close) — the same
+// pattern IDEWorkspace.tsx's own getMonacoEditor() uses. Falling back
+// to `.monaco-editor` DOM node lookup for older/edge cases only. =====
 const getMonacoEditor = (): any => {
+  if (typeof window !== 'undefined') {
+    const win = window as any;
+    if (win.__activeEditor && typeof win.__activeEditor.getModel === 'function') {
+      return win.__activeEditor;
+    }
+  }
+
   const editorElement = document.querySelector('.monaco-editor');
   if (editorElement) {
     const editor =
@@ -72,6 +92,17 @@ const getMonacoEditor = (): any => {
       return editor;
     }
   }
+
+  if (typeof window !== 'undefined') {
+    const win = window as any;
+    if (win.monaco?.editor) {
+      const editors = win.monaco.editor.getEditors?.() || [];
+      if (editors.length > 0 && typeof editors[0].getModel === 'function') {
+        return editors[0];
+      }
+    }
+  }
+
   return null;
 };
 
@@ -139,6 +170,23 @@ const updateEol = (eol: 'LF' | 'CRLF'): boolean => {
       }
     } catch (e) {
       console.warn('Failed to update EOL:', e);
+    }
+  }
+  return false;
+};
+
+// ===== NEW: helper to toggle Monaco's readOnly option directly =====
+// Used only as the fallback path (no onReadOnlyToggle prop supplied),
+// mirroring how updateIndentation/updateLanguage/updateEol behave above.
+const updateReadOnly = (readOnly: boolean): boolean => {
+  const editor = getMonacoEditor();
+  if (editor && typeof editor.updateOptions === 'function') {
+    try {
+      editor.updateOptions({ readOnly });
+      return true;
+    } catch (e) {
+      console.warn('Failed to update read-only state:', e);
+      return false;
     }
   }
   return false;
@@ -303,6 +351,9 @@ const StatusBar: React.FC<StatusBarProps> = ({
   onClearBreakpoints,
   onViewBreakpoints,
   onBreakpointClick,
+  // ===== READ-ONLY TOGGLE PROPS (NEW) =====
+  isReadOnly,
+  onReadOnlyToggle,
 }) => {
   // State for tracking values
   const [currentIndentSize, setCurrentIndentSize] = useState(initialIndentSize || 2);
@@ -314,6 +365,8 @@ const StatusBar: React.FC<StatusBarProps> = ({
   const [showLanguageModal, setShowLanguageModal] = useState(false);
   const [localBreakpointCount, setLocalBreakpointCount] = useState(breakpointCount);
   const [breakpointSummary, setBreakpointSummary] = useState<{ filePath: string; count: number; lines: number[] }[]>([]);
+  // ===== NEW: local fallback state for read-only, mirrors columnSelection pattern =====
+  const [localReadOnly, setLocalReadOnly] = useState<boolean>(isReadOnly ?? false);
   const menuRef = useRef<HTMLDivElement>(null);
   const manager = BreakpointManager.getInstance();
 
@@ -366,6 +419,13 @@ const StatusBar: React.FC<StatusBarProps> = ({
     setColumnSelection(isColumnSelection);
   }, [isColumnSelection]);
 
+  // ===== NEW: sync local read-only state whenever the controlled prop changes =====
+  useEffect(() => {
+    if (isReadOnly !== undefined) {
+      setLocalReadOnly(isReadOnly);
+    }
+  }, [isReadOnly]);
+
   // Close menu when clicking outside
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -388,10 +448,24 @@ const StatusBar: React.FC<StatusBarProps> = ({
         }
         const colSel = editor.getOption('columnSelection') || false;
         setColumnSelection(colSel);
+
+        // ===== NEW: pick up the editor's actual readOnly state on mount,
+        // only when this component isn't being externally controlled =====
+        if (isReadOnly === undefined && typeof editor.getOption === 'function') {
+          try {
+            const ro = editor.getOption('readOnly');
+            if (typeof ro === 'boolean') {
+              setLocalReadOnly(ro);
+            }
+          } catch (e) {
+            // Ignore — different Monaco versions expose this differently
+          }
+        }
       } catch (e) {
         // Ignore
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ===== FIXED: keep the displayed language correctly in sync with Monaco =====
@@ -638,6 +712,26 @@ const StatusBar: React.FC<StatusBarProps> = ({
         }
       } else {
         alert('Prettier: No editor found');
+      }
+    }
+  };
+
+  // ===== NEW: Handle click on Read-Only toggle =====
+  // Same controlled/uncontrolled fallback pattern as every other button:
+  // if the parent passed onReadOnlyToggle, defer to it (parent owns the
+  // source of truth, e.g. IDEWorkspace threading it into <Editor readOnly>).
+  // Otherwise, flip Monaco's readOnly option directly and track locally.
+  const handleReadOnlyClick = () => {
+    const next = !localReadOnly;
+    if (onReadOnlyToggle) {
+      onReadOnlyToggle(next);
+      setLocalReadOnly(next);
+    } else {
+      if (updateReadOnly(next)) {
+        setLocalReadOnly(next);
+        console.log(`✅ Read-Only mode: ${next ? 'ON' : 'OFF'}`);
+      } else {
+        console.warn('⚠️ Could not toggle read-only — no active editor found');
       }
     }
   };
@@ -903,6 +997,19 @@ const StatusBar: React.FC<StatusBarProps> = ({
         >
           <Sparkles size={11} />
           <span>Prettier</span>
+        </StatusBarButton>
+
+        <StatusBarSeparator />
+
+        {/* ===== NEW: Read-Only toggle — Android Studio / VS Code style lock icon ===== */}
+        <StatusBarButton
+          onClick={handleReadOnlyClick}
+          title={localReadOnly ? 'File is Read-Only — click to enable editing' : 'File is editable — click to make Read-Only'}
+          active={localReadOnly}
+          className={localReadOnly ? 'text-yellow-300' : ''}
+        >
+          {localReadOnly ? <Lock size={12} /> : <Unlock size={12} />}
+          <span>{localReadOnly ? '' : ''}</span>
         </StatusBarButton>
 
         <StatusBarSeparator />
