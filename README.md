@@ -1,6 +1,6 @@
-# CodeSync IDE — Desktop Application
+# C2X — Desktop Application
 
-Pre-sign-in welcome screen for the CodeSync IDE Electron desktop app.
+Pre-sign-in welcome screen for the C2X Electron desktop app.
 
 ## Stack
 - Electron.js (main + preload, contextIsolation, no nodeIntegration)

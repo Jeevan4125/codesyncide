@@ -1,19 +1,81 @@
 // src/renderer/components/hub/ActivityPanel.tsx
 
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useNotificationStore } from '../../store/notificationStore';
+import { notificationService } from '../../services/notificationService';
 import { CodeSyncNotification, NotificationType } from '../../types/notification';
 
 type FilterType = 'all' | NotificationType;
 
+const PAGE_SIZE = 30;
+const SOUND_KEY = 'codesync.notifications.sound';
+
 const ActivityPanel: React.FC = () => {
-  const { notifications, markAsRead, markAllAsRead, clearNotifications } = useNotificationStore();
+  const notifications = useNotificationStore((s) => s.notifications);
+  const markAsRead = useNotificationStore((s) => s.markAsRead);
+  const markAllAsRead = useNotificationStore((s) => s.markAllAsRead);
+  const clearNotifications = useNotificationStore((s) => s.clearNotifications);
+
   const [filter, setFilter] = useState<FilterType>('all');
+  const [query, setQuery] = useState('');
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [soundEnabled, setSoundEnabled] = useState(
+    () => localStorage.getItem(SOUND_KEY) !== 'off'
+  );
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  // Live updates: the zustand store already updates `notifications` reactively
+  // whenever notificationService.notify(...) is called anywhere in the app
+  // (build errors, git conflicts, file saves, etc). We just play a chime
+  // on new arrivals by listening to the service's own event emitter.
+  useEffect(() => {
+    const handleNew = () => {
+      if (!soundEnabled) return;
+      try {
+        const audio = new Audio('/sounds/notify.mp3');
+        audio.volume = 0.4;
+        void audio.play();
+      } catch {
+        // Non-fatal — sound is a nice-to-have.
+      }
+    };
+    notificationService.on('notification', handleNew);
+    return () => notificationService.off('notification', handleNew);
+  }, [soundEnabled]);
+
+  const toggleSound = useCallback(() => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      localStorage.setItem(SOUND_KEY, next ? 'on' : 'off');
+      return next;
+    });
+  }, []);
 
   const filteredNotifications = useMemo(() => {
-    if (filter === 'all') return notifications;
-    return notifications.filter((n) => n.type === filter);
-  }, [notifications, filter]);
+    let list = notifications;
+    if (filter !== 'all') {
+      list = list.filter((n) => n.type === filter);
+    }
+    if (query.trim()) {
+      const q = query.trim().toLowerCase();
+      list = list.filter(
+        (n) =>
+          n.title.toLowerCase().includes(q) ||
+          n.message.toLowerCase().includes(q) ||
+          (n.source ? n.source.toLowerCase().includes(q) : false)
+      );
+    }
+    return list;
+  }, [notifications, filter, query]);
+
+  const pagedNotifications = useMemo(
+    () => filteredNotifications.slice(0, visibleCount),
+    [filteredNotifications, visibleCount]
+  );
+
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [filter, query]);
 
   const groupedNotifications = useMemo(() => {
     const groups: { [key: string]: CodeSyncNotification[] } = {};
@@ -22,7 +84,7 @@ const ActivityPanel: React.FC = () => {
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
 
-    filteredNotifications.forEach((n) => {
+    pagedNotifications.forEach((n) => {
       const date = new Date(n.timestamp);
       let key = '';
       if (date >= today) {
@@ -41,7 +103,7 @@ const ActivityPanel: React.FC = () => {
     });
 
     return groups;
-  }, [filteredNotifications]);
+  }, [pagedNotifications]);
 
   const getIcon = (type: NotificationType) => {
     switch (type) {
@@ -91,15 +153,29 @@ const ActivityPanel: React.FC = () => {
     { id: 'success', label: 'Success' },
   ];
 
-  const hasUnread = notifications.some((n) => !n.read);
+  const unreadCount = notifications.filter((n) => !n.read).length;
+  const hasUnread = unreadCount > 0;
+  const hasMore = filteredNotifications.length > pagedNotifications.length;
 
   return (
     <div className="p-4">
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <span className="text-sm font-semibold">🔔 Activity</span>
+          {hasUnread && (
+            <span className="text-[9px] font-semibold bg-blue-500/20 text-blue-400 rounded-full px-1.5 py-0.5 min-w-[16px] text-center">
+              {unreadCount > 99 ? '99+' : unreadCount}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
+          <button
+            onClick={toggleSound}
+            title={soundEnabled ? 'Mute notification sound' : 'Unmute notification sound'}
+            className="text-[10px] text-secondary/60 hover:text-primary transition-colors"
+          >
+            {soundEnabled ? '🔊' : '🔇'}
+          </button>
           {hasUnread && (
             <button
               onClick={markAllAsRead}
@@ -119,8 +195,20 @@ const ActivityPanel: React.FC = () => {
         </div>
       </div>
 
+      {/* Search */}
+      <div className="mb-3">
+        <input
+          ref={searchRef}
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search activity..."
+          className="w-full px-2.5 py-1.5 rounded text-xs bg-btn-hover/10 border border-transparent focus:border-blue-400/40 outline-none placeholder:text-secondary/40"
+        />
+      </div>
+
       {/* Filters */}
-      <div className="flex gap-1 mb-4">
+      <div className="flex gap-1 mb-4 flex-wrap">
         {filters.map((f) => (
           <button
             key={f.id}
@@ -141,7 +229,7 @@ const ActivityPanel: React.FC = () => {
       {/* Activity List */}
       {Object.keys(groupedNotifications).length === 0 ? (
         <div className="text-center py-8 text-secondary/40 text-xs">
-          No activity to show
+          {query.trim() ? 'No matching activity' : 'No activity to show'}
         </div>
       ) : (
         <div className="space-y-3">
@@ -177,11 +265,18 @@ const ActivityPanel: React.FC = () => {
                         <div className="text-[10px] text-secondary/70 truncate mt-0.5">
                           {notification.message}
                         </div>
-                        {notification.action && (
-                          <span className="text-[9px] text-blue-400 hover:text-blue-300 mt-1 inline-block">
-                            {notification.action.label}
-                          </span>
-                        )}
+                        <div className="flex items-center gap-2 mt-1">
+                          {notification.source && (
+                            <span className="text-[9px] text-secondary/40">
+                              {notification.source}
+                            </span>
+                          )}
+                          {notification.action && (
+                            <span className="text-[9px] text-blue-400 hover:text-blue-300 inline-block">
+                              {notification.action.label}
+                            </span>
+                          )}
+                        </div>
                       </div>
                       {!notification.read && (
                         <span className="w-1.5 h-1.5 rounded-full bg-blue-400 flex-shrink-0 mt-1" />
@@ -192,6 +287,15 @@ const ActivityPanel: React.FC = () => {
               </div>
             </div>
           ))}
+
+          {hasMore && (
+            <button
+              onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+              className="w-full text-center py-2 text-[10px] text-secondary/50 hover:text-primary transition-colors"
+            >
+              Load more ({filteredNotifications.length - pagedNotifications.length} remaining)
+            </button>
+          )}
         </div>
       )}
     </div>

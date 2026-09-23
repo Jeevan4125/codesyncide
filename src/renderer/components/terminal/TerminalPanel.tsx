@@ -47,13 +47,6 @@ const TerminalPanel: React.FC = () => {
     };
   }, [updateTerminalStatus]);
 
-  // Auto-create a terminal if none exists
-  useEffect(() => {
-    if (terminals.length === 0) {
-      addTerminal();
-    }
-  }, [terminals.length, addTerminal]);
-
   const handleClear = () => {
     if (activeTerminal) {
       clearTerminal(activeTerminal.id);

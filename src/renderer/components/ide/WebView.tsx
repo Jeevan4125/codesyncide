@@ -53,13 +53,10 @@ const WebView: React.FC<WebViewProps> = ({ url, onClose, onOpenExternal }) => {
   useEffect(() => {
     // Create webview element with proper typing
     const webview = document.createElement('webview') as ElectronWebView;
-    webview.src = url;
-    webview.setAttribute('src', url);
     webview.setAttribute('style', 'width: 100%; height: 100%;');
     webview.setAttribute('partition', 'persist:webview');
     webview.setAttribute('allowpopups', 'false');
-    webview.setAttribute('webpreferences', 'contextIsolation=yes,webSecurity=yes');
-    webview.setAttribute('disablewebsecurity', 'false');
+    webview.setAttribute('webpreferences', 'contextIsolation=yes,webSecurity=yes,allowRunningInsecureContent=no');
     
     // Store reference
     webviewRef.current = webview;
@@ -68,6 +65,11 @@ const WebView: React.FC<WebViewProps> = ({ url, onClose, onOpenExternal }) => {
     if (containerRef.current) {
       containerRef.current.appendChild(webview);
     }
+
+    // Start navigation only after the webview is attached to the document.
+    // This avoids a blank guest page when the element is created dynamically.
+    webview.src = url;
+    webview.setAttribute('src', url);
     
     // Event listeners
     const handleDidStartLoading = () => {
@@ -101,7 +103,7 @@ const WebView: React.FC<WebViewProps> = ({ url, onClose, onOpenExternal }) => {
     
     const handleDidFailLoad = (e: any) => {
       setIsLoading(false);
-      const errorMsg = `Failed to load: ${e.errorDescription || 'Unknown error'}`;
+      const errorMsg = `Failed to load ${e.validatedURL || url}: ${e.errorDescription || 'Unknown error'}`;
       setWebviewError(errorMsg);
       console.error('[WebView] Failed to load:', e);
     };

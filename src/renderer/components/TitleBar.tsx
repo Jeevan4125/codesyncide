@@ -140,7 +140,7 @@ const TitleBar: React.FC = () => {
           <Code2 size={11} className="text-primary" strokeWidth={2.25} />
         </div>
         <span className="text-xs text-secondary font-medium tracking-wide">
-          CodeSync IDE
+          C2X
         </span>
         {isGuest && (
           <span className="ml-2 px-2 py-0.5 text-[10px] bg-card border border-border rounded text-secondary/70">

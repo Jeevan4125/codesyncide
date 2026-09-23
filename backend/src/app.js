@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import authRoutes from './routes/authRoutes.js';
 import aiRoutes from './modules/ai-assistant/routes/aiRoutes.js';
 import collaborationRoutes from './modules/team-collaboration/routes/CollaborationRoutes.js';
+import analyticsRoutes from './routes/analyticsRoutes.js';
 import { initDatabase } from './config/database.js';
 
 dotenv.config();
@@ -43,6 +44,7 @@ app.get('/health', (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/ai', aiRoutes);
 app.use('/api/collaboration', collaborationRoutes);
+app.use('/api/analytics', analyticsRoutes);
 
 app.use((req, res) => {
   res.status(404).json({

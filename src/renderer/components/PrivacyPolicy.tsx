@@ -6,7 +6,7 @@ const PrivacyPolicy: React.FC = () => {
     <LegalPageLayout
       title="Privacy Policy"
       subtitle="Last updated: July 2026"
-      intro={`CodeSync IDE ("we," "us," "the App") respects your privacy. This policy explains what information we collect, how we use it, and your choices.`}
+      intro={`C2X ("we," "us," "the App") respects your privacy. This policy explains what information we collect, how we use it, and your choices.`}
     >
       <Section title="1. Information We Collect">
         <p>

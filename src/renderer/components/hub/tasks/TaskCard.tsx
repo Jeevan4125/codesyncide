@@ -9,9 +9,16 @@ interface TaskCardProps {
   onOpen: () => void;
   onDelete: () => void;
   onMove: (status: TaskStatus) => void;
+  onPriorityChange: (priority: TaskPriority) => void; // + NEW
 }
 
-const TaskCard: React.FC<TaskCardProps> = ({ task, onOpen, onDelete, onMove }) => {
+const TaskCard: React.FC<TaskCardProps> = ({
+  task,
+  onOpen,
+  onDelete,
+  onMove,
+  onPriorityChange, // + NEW
+}) => {
   const [isDragging, setIsDragging] = useState(false);
   const [showContextMenu, setShowContextMenu] = useState(false);
   const [contextMenuPos, setContextMenuPos] = useState({ x: 0, y: 0 });
@@ -133,7 +140,6 @@ const TaskCard: React.FC<TaskCardProps> = ({ task, onOpen, onDelete, onMove }) =
         {/* Footer */}
         <div className="flex items-center justify-between mt-1.5">
           <div className="flex items-center gap-1.5">
-            {/* Tags */}
             {task.tags && task.tags.length > 0 && (
               <div className="flex items-center gap-0.5">
                 {task.tags.slice(0, 2).map((tag) => (
@@ -148,7 +154,6 @@ const TaskCard: React.FC<TaskCardProps> = ({ task, onOpen, onDelete, onMove }) =
             )}
           </div>
 
-          {/* Due date */}
           {task.dueDate && (
             <span className={`text-[8px] ${isOverdue ? 'text-red-500' : 'text-secondary/40'}`}>
               {getDueDateLabel(task.dueDate)}
@@ -167,7 +172,7 @@ const TaskCard: React.FC<TaskCardProps> = ({ task, onOpen, onDelete, onMove }) =
         )}
       </div>
 
-      {/* Context Menu */}
+      {/* Context Menu — now forwards onPriorityChange */}
       {showContextMenu && (
         <TaskContextMenu
           task={task}
@@ -177,6 +182,7 @@ const TaskCard: React.FC<TaskCardProps> = ({ task, onOpen, onDelete, onMove }) =
           onOpen={onOpen}
           onDelete={onDelete}
           onMove={onMove}
+          onPriorityChange={onPriorityChange} // + FIXES BOTH ERRORS
         />
       )}
     </>

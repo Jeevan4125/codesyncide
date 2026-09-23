@@ -9,10 +9,76 @@ ipcRenderer.on('open-folder-path', (event, folderPath) => {
   pendingFolderPath = folderPath;
 });
 
+// Route index.html Live Server requests back into the C2X renderer instead of
+// allowing a generic file-open action to launch the operating-system browser.
+ipcRenderer.on('open-live-server', (event, filePath) => {
+  window.dispatchEvent(new CustomEvent('openLiveServer', {
+    detail: { path: filePath },
+  }));
+});
+
+// ============================================================
+// SNAPSHOT API
+// ============================================================
+const snapshotApi = {
+  create: (workspacePath, options) => {
+    console.log('[Preload] snapshot.create called:', workspacePath);
+    return ipcRenderer.invoke('snapshot:create', workspacePath, options);
+  },
+  list: (projectId) => {
+    console.log('[Preload] snapshot.list called:', projectId);
+    return ipcRenderer.invoke('snapshot:list', projectId);
+  },
+  get: (snapshotId) => {
+    console.log('[Preload] snapshot.get called:', snapshotId);
+    return ipcRenderer.invoke('snapshot:get', snapshotId);
+  },
+  getFiles: (snapshotId) => {
+    console.log('[Preload] snapshot.getFiles called:', snapshotId);
+    return ipcRenderer.invoke('snapshot:getFiles', snapshotId);
+  },
+  getFile: (snapshotId, filePath) => {
+    console.log('[Preload] snapshot.getFile called:', snapshotId, filePath);
+    return ipcRenderer.invoke('snapshot:getFile', snapshotId, filePath);
+  },
+  restore: (snapshotId, workspacePath, options) => {
+    console.log('[Preload] snapshot.restore called:', snapshotId);
+    return ipcRenderer.invoke('snapshot:restore', snapshotId, workspacePath, options);
+  },
+  compare: (snapshotAId, snapshotBId) => {
+    console.log('[Preload] snapshot.compare called:', snapshotAId, snapshotBId);
+    return ipcRenderer.invoke('snapshot:compare', snapshotAId, snapshotBId);
+  },
+  delete: (snapshotId) => {
+    console.log('[Preload] snapshot.delete called:', snapshotId);
+    return ipcRenderer.invoke('snapshot:delete', snapshotId);
+  },
+  rename: (snapshotId, newName) => {
+    console.log('[Preload] snapshot.rename called:', snapshotId, newName);
+    return ipcRenderer.invoke('snapshot:rename', snapshotId, newName);
+  },
+  star: (snapshotId) => {
+    console.log('[Preload] snapshot.star called:', snapshotId);
+    return ipcRenderer.invoke('snapshot:star', snapshotId);
+  },
+  unstar: (snapshotId) => {
+    console.log('[Preload] snapshot.unstar called:', snapshotId);
+    return ipcRenderer.invoke('snapshot:unstar', snapshotId);
+  },
+  getProjectId: (workspacePath) => {
+    console.log('[Preload] snapshot.getProjectId called:', workspacePath);
+    return ipcRenderer.invoke('snapshot:getProjectId', workspacePath);
+  },
+};
+
 // ============================================================
 // PREVIEW API
 // ============================================================
 const previewApi = {
+  serveDirectory: (directory) => {
+    console.log('[Preload] preview.serveDirectory called:', directory);
+    return ipcRenderer.invoke('preview:serve-directory', directory);
+  },
   start: (workspaceRoot, filePath, content) => {
     console.log('[Preload] preview.start called:', { workspaceRoot, filePath });
     return ipcRenderer.invoke('preview:start', { workspaceRoot, filePath, content });
@@ -47,6 +113,9 @@ const previewApi = {
   },
 };
 
+// ============================================================
+// EXPOSE TO RENDERER
+// ============================================================
 contextBridge.exposeInMainWorld('electronAPI', {
   // Window controls
   minimize: () => {
@@ -88,9 +157,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.send('window-close');
   },
 
-  // ============================================================
-  // WORKSPACE API
-  // ============================================================
+  // Workspace API
   workspace: {
     set: (path) => {
       console.log('[Preload] workspace.set called:', path);
@@ -195,9 +262,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     };
   },
 
-  // ============================================================
-  // FILESYSTEM METHODS
-  // ============================================================
+  // Filesystem methods
   openFolderDialog: () => {
     console.log('Preload: openFolderDialog called');
     return ipcRenderer.invoke('dialog-open-folder');
@@ -321,9 +386,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return ipcRenderer.invoke('workspace-write', filePath, data);
   },
 
-  // ============================================================
-  // EXTERNAL URL OPENING
-  // ============================================================
+  // External URL opening
   openExternal: (url) => {
     console.log('[Preload] openExternal called:', url);
     return ipcRenderer.invoke('open-external', url);
@@ -355,17 +418,30 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.send('app-exit');
   },
 
-  // ============================================================
-  // TERMINAL API - REAL SHELL PROCESS
-  // ============================================================
+  // Terminal API
   terminal: {
+    listPorts: () => {
+      console.log('[Preload] terminal.listPorts called');
+      return ipcRenderer.invoke('ports:listening');
+    },
+    killPortProcess: (pid) => {
+      console.log('[Preload] terminal.killPortProcess called:', pid);
+      return ipcRenderer.invoke('ports:kill', pid);
+    },
     create: (terminalId, options) => {
       console.log('Preload: terminal.create called:', terminalId, options);
       return ipcRenderer.invoke('terminal:create', terminalId, options);
     },
+    listShells: () => {
+      console.log('Preload: terminal.listShells called');
+      return ipcRenderer.invoke('terminal:list-shells');
+    },
     write: (terminalId, data) => {
       console.log('Preload: terminal.write called:', terminalId, data);
       return ipcRenderer.invoke('terminal:write', terminalId, data);
+    },
+    output: (terminalId, data) => {
+      return ipcRenderer.invoke('terminal:output', terminalId, data);
     },
     resize: (terminalId, cols, rows) => {
       console.log('Preload: terminal.resize called:', terminalId, cols, rows);
@@ -401,6 +477,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.removeListener('terminal:data', handler);
       };
     },
+    onOutput: (callback) => {
+      const handler = (event, terminalId, data) => {
+        callback(terminalId, data);
+      };
+      ipcRenderer.on('terminal:output', handler);
+      return () => {
+        ipcRenderer.removeListener('terminal:output', handler);
+      };
+    },
     onExit: (callback) => {
       console.log('Preload: terminal.onExit registered');
       const handler = (event, terminalId, code) => {
@@ -423,12 +508,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }
   },
 
-  // ============================================================
-  // PREVIEW API - PROFESSIONAL LIVE SERVER
-  // ============================================================
+  // Preview API
   preview: previewApi,
+
+  // Snapshot API
+  snapshot: snapshotApi,
 });
 
 console.log('Preload: electronAPI exposed to window');
 console.log('Preload: ✅ preview API exposed');
 console.log('Preload: ✅ terminal API exposed');
+console.log('Preload: ✅ snapshot API exposed');

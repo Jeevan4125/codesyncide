@@ -22,6 +22,10 @@ interface TaskActions {
   setTasks: (tasks: CodeSyncTask[]) => void;
   clearTasks: () => void;
 
+  // ➕ Networked/upsert helpers (used by TaskBoard + socket events)
+  upsertTask: (task: CodeSyncTask) => void;
+  removeTask: (id: string) => void;
+
   // Selectors
   getTodoTasks: () => CodeSyncTask[];
   getInProgressTasks: () => CodeSyncTask[];
@@ -113,6 +117,25 @@ export const useTaskStore = create<TaskStore>()(
 
       clearTasks: () => {
         set({ tasks: [] });
+      },
+
+      // ===== Upsert / Remove (network-aware) =====
+      upsertTask: (task) => {
+        set((state) => {
+          const idx = state.tasks.findIndex((t) => t.id === task.id);
+          if (idx === -1) {
+            return { tasks: [...state.tasks, task] };
+          }
+          const next = [...state.tasks];
+          next[idx] = task;
+          return { tasks: next };
+        });
+      },
+
+      removeTask: (id) => {
+        set((state) => ({
+          tasks: state.tasks.filter((t) => t.id !== id),
+        }));
       },
 
       // ===== Selectors =====

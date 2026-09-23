@@ -20,6 +20,9 @@ export function useCommandPalette() {
   const toggle = useCallback(() => setIsOpen((prev) => !prev), []);
 
   useEffect(() => {
+    const openFromCommand = () => setIsOpen(true);
+    window.addEventListener('openCommandPalette', openFromCommand);
+
     const handleKeyDown = (e: KeyboardEvent) => {
       const isCtrlOrCmd = e.ctrlKey || e.metaKey;
       if (isCtrlOrCmd && e.shiftKey && (e.key === "P" || e.key === "p")) {
@@ -30,7 +33,10 @@ export function useCommandPalette() {
     };
 
     window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener('openCommandPalette', openFromCommand);
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
   }, []);
 
   return { isOpen, open, close, toggle };

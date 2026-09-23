@@ -32,7 +32,7 @@ const CodeSyncHub: React.FC<CodeSyncHubProps> = ({ activeTab }) => {
           backgroundColor: 'var(--vsc-sideBar-background)',
         }}
       >
-        <span className="text-base font-semibold text-primary">CodeSync Hub</span>
+        <span className="text-base font-semibold text-primary">Developer Hub</span>
         <div className="flex items-center gap-2">
           <NotificationBell />
           <button

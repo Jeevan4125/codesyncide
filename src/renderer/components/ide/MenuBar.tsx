@@ -182,7 +182,19 @@ interface MenuBarProps {
   onGoToSymbol?: () => void;
   onGoToLine?: () => void;
   onNewTerminal?: () => void;
+  onSplitTerminal?: () => void;
+  onNewTerminalWindow?: () => void;
+  onRunTask?: () => void;
+  onRunBuildTask?: () => void;
+  onRunActiveFile?: () => void;
+  onRunSelectedText?: () => void;
+  onShowRunningTasks?: () => void;
+  onRestartRunningTask?: () => void;
+  onTerminateTask?: () => void;
+  onConfigureTasks?: () => void;
+  onConfigureBuildTask?: () => void;
   onClearTerminal?: () => void;
+  onKillTerminal?: () => void;
   onDocumentation?: () => void;
   onKeyboardShortcuts?: () => void;
   onAbout?: () => void;
@@ -268,7 +280,19 @@ const MenuBar: React.FC<MenuBarProps> = ({
   onGoToSymbol,
   onGoToLine,
   onNewTerminal,
+  onSplitTerminal,
+  onNewTerminalWindow,
+  onRunTask,
+  onRunBuildTask,
+  onRunActiveFile,
+  onRunSelectedText,
+  onShowRunningTasks,
+  onRestartRunningTask,
+  onTerminateTask,
+  onConfigureTasks,
+  onConfigureBuildTask,
   onClearTerminal,
+  onKillTerminal,
   onDocumentation,
   onKeyboardShortcuts,
   onAbout,
@@ -359,6 +383,12 @@ const MenuBar: React.FC<MenuBarProps> = ({
     return SplitViewManager.subscribe((state) => {
       setSplitDirection(state.direction);
     });
+  }, []);
+
+  useEffect(() => {
+    const openQuickOpen = () => setIsQuickOpenOpen(true);
+    window.addEventListener('openQuickOpen', openQuickOpen);
+    return () => window.removeEventListener('openQuickOpen', openQuickOpen);
   }, []);
 
   // Register search panel toggle callback
@@ -1808,27 +1838,27 @@ const MenuBar: React.FC<MenuBarProps> = ({
           shortcut: 'Ctrl+Shift+`',
           action: onNewTerminal,
         },
-        { label: 'Split Terminal', shortcut: 'Ctrl+Shift+5' },
-        { label: 'New Terminal Window', shortcut: 'Ctrl+Shift+Alt+' },
+        { label: 'Split Terminal', shortcut: 'Ctrl+Shift+5', action: onSplitTerminal },
+        { label: 'New Terminal Window', shortcut: 'Ctrl+Shift+Alt+', action: onNewTerminalWindow },
         { label: '---' },
-        { label: 'Run Task...', shortcut: 'Ctrl+Shift+B' },
-        { label: 'Run Build Task...', shortcut: 'Ctrl+Shift+B' },
-        { label: 'Run Active File', shortcut: 'Ctrl+Shift+Enter' },
-        { label: 'Run Selected Text', shortcut: 'Ctrl+Shift+Enter' },
+        { label: 'Run Task...', shortcut: 'Ctrl+Shift+B', action: onRunTask },
+        { label: 'Run Build Task...', shortcut: 'Ctrl+Shift+B', action: onRunBuildTask },
+        { label: 'Run Active File', shortcut: 'Ctrl+Shift+Enter', action: onRunActiveFile },
+        { label: 'Run Selected Text', shortcut: 'Ctrl+Shift+Enter', action: onRunSelectedText },
         { label: '---' },
-        { label: 'Show Running Tasks...' },
-        { label: 'Restart Running Task...' },
-        { label: 'Terminate Task...' },
+        { label: 'Show Running Tasks...', action: onShowRunningTasks },
+        { label: 'Restart Running Task...', action: onRestartRunningTask },
+        { label: 'Terminate Task...', action: onTerminateTask },
         { label: '---' },
-        { label: 'Configure Tasks...' },
-        { label: 'Configure Default Build Task...' },
+        { label: 'Configure Tasks...', action: onConfigureTasks },
+        { label: 'Configure Default Build Task...', action: onConfigureBuildTask },
         { label: '---' },
         {
           label: 'Clear Terminal',
           shortcut: 'Ctrl+K',
           action: onClearTerminal,
         },
-        { label: 'Kill Terminal' },
+        { label: 'Kill Terminal', action: onKillTerminal },
       ],
     },
     {

@@ -9,6 +9,7 @@ import React, {
   forwardRef,
   useImperativeHandle,
 } from 'react';
+import { createPortal } from 'react-dom';
 import Editor, { DiffEditor, type OnMount, type DiffOnMount } from '@monaco-editor/react';
 import type * as monacoEditor from 'monaco-editor';
 import { X, Circle, FileCode2, Plus, FolderOpen, Sparkles, GitBranch, Folder, Pin } from 'lucide-react';
@@ -565,6 +566,7 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
       file: OpenFile;
       index: number;
     } | null>(null);
+    const [editorContextMenu, setEditorContextMenu] = useState<{ x: number; y: number } | null>(null);
     const [pendingCloseFile, setPendingCloseFile] = useState<OpenFile | null>(null);
     const [pinnedIds, setPinnedIds] = useState<Set<string>>(new Set());
 
@@ -916,6 +918,15 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
         }
 
         setupEmmet(editor, monaco);
+
+        editor.onContextMenu((event) => {
+          event.event.preventDefault();
+          const browserEvent = event.event.browserEvent as MouseEvent;
+          setEditorContextMenu({
+            x: browserEvent.clientX,
+            y: browserEvent.clientY,
+          });
+        });
 
         const manager = getBreakpointManager();
         manager.initialize(editor, monaco);
@@ -1378,7 +1389,7 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
         accessibilitySupport: 'off',
         codeLens: false,
         inlayHints: { enabled: 'off' },
-        contextmenu: true,
+        contextmenu: false,
         copyWithSyntaxHighlighting: true,
         dropIntoEditor: {
           enabled: true,
@@ -1392,6 +1403,46 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
       }),
       []
     );
+
+    useEffect(() => {
+      const closeEditorMenu = () => setEditorContextMenu(null);
+      window.addEventListener('mousedown', closeEditorMenu);
+      return () => window.removeEventListener('mousedown', closeEditorMenu);
+    }, []);
+
+    const handleEditorMenuAction = useCallback((action: string) => {
+      setEditorContextMenu(null);
+      const editor = editorRef.current;
+      if (!editor) return;
+
+      if (action === 'copy') {
+        document.execCommand('copy');
+      } else if (action === 'cut') {
+        document.execCommand('cut');
+      } else if (action === 'paste') {
+        navigator.clipboard.readText().then((text) => editor.trigger('keyboard', 'type', { text })).catch(() => {});
+      } else if (action === 'format') {
+        editor.getAction('editor.action.formatDocument')?.run();
+      } else if (action === 'run') {
+        window.dispatchEvent(new CustomEvent('runActiveFile'));
+      } else if (action === 'definition') {
+        editor.getAction('editor.action.revealDefinition')?.run();
+      } else if (action === 'references' || action === 'find-references') {
+        editor.getAction('editor.action.referenceSearch.trigger')?.run();
+      } else if (action === 'rename') {
+        editor.getAction('editor.action.rename')?.run();
+      } else if (action === 'format-with' || action === 'format') {
+        editor.getAction('editor.action.formatDocument')?.run();
+      } else if (action === 'refactor') {
+        editor.getAction('editor.action.refactor')?.run();
+      } else if (action === 'command-palette') {
+        window.dispatchEvent(new CustomEvent('openCommandPalette'));
+      } else if (action === 'live-server' && activeFile?.name.toLowerCase() === 'index.html') {
+        window.dispatchEvent(new CustomEvent('openLiveServer', { detail: { path: activeFile.path } }));
+      } else if (action === 'stop-live-server') {
+        window.dispatchEvent(new CustomEvent('stopLiveServer'));
+      }
+    }, [activeFile]);
 
     // Empty state
     if (openFiles.length === 0 || !activeFile) {
@@ -1620,6 +1671,55 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
             onAddFileToChat={handleAddFileToChat}
             onFindFileReferences={handleFindFileReferences}
           />
+        )}
+
+        {editorContextMenu && activeFile && createPortal(
+          <div
+            className="fixed z-[100] w-[250px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-16px)] overflow-y-auto py-0.5 rounded border shadow-xl text-[11px] [&>button]:py-1 [&>button]:px-2 [&>button]:whitespace-nowrap"
+            style={{
+              left: Math.min(editorContextMenu.x, window.innerWidth - 266),
+              top: Math.max(8, Math.min(editorContextMenu.y, window.innerHeight - 700)),
+              background: 'var(--vsc-menu-background, #252526)',
+              borderColor: 'var(--vsc-menu-border, #454545)',
+              color: 'var(--vsc-menu-foreground, #cccccc)',
+            }}
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => handleEditorMenuAction('run')}>Run Code <span className="float-right opacity-60">Ctrl+Alt+N</span></button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => handleEditorMenuAction('definition')}>Go to Definition <span className="float-right opacity-60">F12</span></button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => handleEditorMenuAction('references')}>Go to References <span className="float-right opacity-60">Shift+F12</span></button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]">Peek <span className="float-right">›</span></button>
+            <div className="my-1 border-t border-[var(--vsc-menu-border)]" />
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => handleEditorMenuAction('find-references')}>Find All References <span className="float-right opacity-60">Shift+Alt+F12</span></button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => window.dispatchEvent(new CustomEvent('addActiveFileToChat'))}>Add File to Chat</button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => window.dispatchEvent(new CustomEvent('openInlineChat'))}>Open Inline Chat <span className="float-right opacity-60">Ctrl+I</span></button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => window.dispatchEvent(new CustomEvent('explainActiveFile'))}>Explain</button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => window.dispatchEvent(new CustomEvent('reviewActiveFile'))}>Review</button>
+            <div className="my-1 border-t border-[var(--vsc-menu-border)]" />
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => handleEditorMenuAction('rename')}>Rename Symbol <span className="float-right opacity-60">F2</span></button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]">Change All Occurrences <span className="float-right opacity-60">Ctrl+F2</span></button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => handleEditorMenuAction('format')}>Format Document <span className="float-right opacity-60">Shift+Alt+F</span></button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => handleEditorMenuAction('format-with')}>Format Document With...</button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => handleEditorMenuAction('refactor')}>Refactor... <span className="float-right opacity-60">Ctrl+Shift+R</span></button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]">Source Action...</button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]">Start Dictation in Editor <span className="float-right opacity-60">Ctrl+Alt+V</span></button>
+            <div className="my-1 border-t border-[var(--vsc-menu-border)]" />
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]">Share <span className="float-right">›</span></button>
+            <div className="my-1 border-t border-[var(--vsc-menu-border)]" />
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => handleEditorMenuAction('cut')}>Cut</button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => handleEditorMenuAction('copy')}>Copy</button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => handleEditorMenuAction('paste')}>Paste</button>
+            {activeFile.name.toLowerCase() === 'index.html' && (
+              <>
+                <div className="my-1 border-t border-[var(--vsc-menu-border)]" />
+                <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => handleEditorMenuAction('live-server')}>Open with Live Server <span className="float-right opacity-60">Alt+L Alt+O</span></button>
+                <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => handleEditorMenuAction('stop-live-server')}>Stop Live Server <span className="float-right opacity-60">Alt+L Alt+C</span></button>
+              </>
+            )}
+            <div className="my-1 border-t border-[var(--vsc-menu-border)]" />
+            <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => handleEditorMenuAction('command-palette')}>Command Palette... <span className="float-right opacity-60">Ctrl+Shift+P</span></button>
+          </div>,
+          document.body
         )}
 
         {pendingCloseFile && (

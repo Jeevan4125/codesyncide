@@ -36,7 +36,6 @@ import {
 import { getFileIcon as getFileIconFromMap, getFolderIcon } from "../../utils/fileIcons";
 // ===== ADDED: Workspace store imports =====
 import { useWorkspaceStore } from "../../store/workspaceStore";
-import { useTerminalStore } from "../../store/terminalStore";
 
 export interface FileItem {
   id: string;
@@ -132,6 +131,15 @@ interface MenuState {
   x: number;
   y: number;
   item: FileItem;
+}
+
+// ===== NEW: Custom tooltip state shape, replaces native `title` attribute
+// on tree rows so we can style it (rounded corners, theme colors, etc.)
+// instead of relying on the browser's unstyleable native tooltip. =====
+interface CustomTooltipState {
+  text: string;
+  x: number;
+  y: number;
 }
 
 // Helper to count total items for status bar
@@ -266,7 +274,6 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
 }) => {
   // ===== ADDED: Workspace store hooks =====
   const { setWorkspace, workspacePath } = useWorkspaceStore();
-  const { addTerminal, terminals } = useTerminalStore();
 
   // ===== ADDED: Sync workspace when files change =====
   useEffect(() => {
@@ -296,14 +303,6 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
     }
   }, [files, setWorkspace, workspaceRootPath]);
 
-  // ===== ADDED: Create terminal if none exists and workspace is set =====
-  useEffect(() => {
-    if (workspacePath && terminals.length === 0) {
-      console.log('[FileExplorer] Workspace set, creating initial terminal:', workspacePath);
-      addTerminal(undefined, workspacePath);
-    }
-  }, [workspacePath, terminals.length, addTerminal]);
-
   // --- FIX: support both controlled (parent-owned) and uncontrolled
   // (internal) expanded-folder state. Previously this component ALWAYS
   // used local state and silently ignored the expandedFolders/onToggleFolder
@@ -328,6 +327,12 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
   const [pendingAction, setPendingAction] = useState<PendingAction>(null);
   const [inputValue, setInputValue] = useState("");
   const [menuState, setMenuState] = useState<MenuState | null>(null);
+
+  // ===== NEW: Custom rounded tooltip state (replaces native `title` attr
+  // on file/folder rows, which the browser renders with square corners
+  // that can't be styled via CSS). =====
+  const [customTooltip, setCustomTooltip] = useState<CustomTooltipState | null>(null);
+  const tooltipShowTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // --- drag and drop state ---
   const draggedIdRef = useRef<string | null>(null);
@@ -378,6 +383,40 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
   }, [files, onFolderToggle, isControlled, onToggleFolderProp]);
 
   const getFileIcon = (fileName: string) => getFileIconFromMap(fileName);
+
+  // ===== NEW: Tooltip show/hide helpers. Shown after a short delay (VS
+  // Code-style hover delay) so it doesn't flash while quickly scanning the
+  // tree, and cleared immediately on leave. =====
+  const TOOLTIP_DELAY_MS = 350;
+
+  const showTooltipFor = useCallback((el: HTMLElement, text: string) => {
+    if (tooltipShowTimer.current) {
+      clearTimeout(tooltipShowTimer.current);
+      tooltipShowTimer.current = null;
+    }
+    tooltipShowTimer.current = setTimeout(() => {
+      const rect = el.getBoundingClientRect();
+      setCustomTooltip({
+        text,
+        x: rect.left + 12,
+        y: rect.bottom + 4,
+      });
+    }, TOOLTIP_DELAY_MS);
+  }, []);
+
+  const hideTooltip = useCallback(() => {
+    if (tooltipShowTimer.current) {
+      clearTimeout(tooltipShowTimer.current);
+      tooltipShowTimer.current = null;
+    }
+    setCustomTooltip(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (tooltipShowTimer.current) clearTimeout(tooltipShowTimer.current);
+    };
+  }, []);
 
   // --- Create actions ---
   const startCreateFile = useCallback((parentId: string) => {
@@ -666,6 +705,21 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
         icon: <MonitorPlay size={14} />,
         onClick: () => onOpenWithDefaultApp?.(item.id),
       });
+
+      // Live Server is intentionally offered only for the conventional
+      // HTML entry point. Other source files keep the normal editor menu.
+      if (item.name.toLowerCase() === "index.html") {
+        items.push({
+          id: "open-live-server",
+          label: "Open with Live Server",
+          icon: <MonitorPlay size={14} />,
+          onClick: () => {
+            window.dispatchEvent(new CustomEvent("openLiveServer", {
+              detail: { path: item.path },
+            }));
+          },
+        });
+      }
     } else {
       items.push({
         id: "open-in-terminal",
@@ -882,22 +936,26 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
             onDragEnd={handleDragEnd}
             className="flex items-center gap-0.5 px-2 py-0.5 cursor-pointer group relative"
             style={{
-              paddingLeft: `${level * 16 + 8}px`,
-              backgroundColor: isSelected
-                ? "var(--vsc-menu-selection-background)"
-                : isHovered
-                  ? "var(--vsc-menu-background)"
-                  : "transparent",
-              color: isSelected
-                ? "var(--vsc-menu-selection-foreground)"
-                : isHovered
-                  ? "var(--vsc-foreground)"
-                  : "var(--vsc-foreground)",
-              opacity: isBeingDragged ? 0.4 : 1,
-              outline: isDropTarget ? "1px solid var(--vsc-quick-input-list-focus-background)" : "none",
-              outlineOffset: "-1px",
-              transition: isBeingDragged || isDropTarget ? 'none' : 'background-color 0.15s ease',
-            }}
+  paddingLeft: `${level * 16 + 8}px`,
+  marginLeft: "4px",
+  marginRight: "4px",
+  width: "calc(100% - 8px)",
+  borderRadius: "7px",
+  backgroundColor: isSelected
+    ? "var(--vsc-menu-selection-background)"
+    : isHovered
+      ? "var(--vsc-menu-background)"
+      : "transparent",
+  color: isSelected
+    ? "var(--vsc-menu-selection-foreground)"
+    : isHovered
+      ? "var(--vsc-foreground)"
+      : "var(--vsc-foreground)",
+  opacity: isBeingDragged ? 0.4 : 1,
+  outline: isDropTarget ? "1px solid var(--vsc-quick-input-list-focus-background)" : "none",
+  outlineOffset: "-1px",
+  transition: isBeingDragged || isDropTarget ? 'none' : 'background-color 0.15s ease',
+}}
             onClick={() => {
               if (item.type === "folder") {
                 toggleFolder(item.id);
@@ -908,15 +966,21 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
             onContextMenu={(e) => {
               e.preventDefault();
               e.stopPropagation();
+              hideTooltip();
               setMenuState({ x: e.clientX, y: e.clientY, item });
             }}
-            onMouseEnter={() => setHoveredItem(item.id)}
-            onMouseLeave={() => setHoveredItem(null)}
-            title={
-              item.type === "folder"
-                ? `Folder: ${item.name}`
-                : `File: ${item.name}`
-            }
+            onMouseEnter={(e) => {
+              setHoveredItem(item.id);
+              // ===== NEW: custom rounded tooltip instead of native `title` =====
+              showTooltipFor(
+                e.currentTarget,
+                item.type === "folder" ? `Folder: ${item.name}` : `File: ${item.name}`,
+              );
+            }}
+            onMouseLeave={() => {
+              setHoveredItem(null);
+              hideTooltip();
+            }}
           >
             {/* VS Code tree lines - vertical lines */}
             {level > 0 && (
@@ -1538,6 +1602,29 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
         onConfirm={confirmPending}
         onCancel={cancelPending}
       />
+
+      {/* ===== NEW: Custom rounded tooltip, replaces native `title`
+          attribute on file/folder rows. Fixed-position so it floats above
+          the tree regardless of scroll, styled with theme vars + rounded
+          corners (swap rounded-md for rounded-lg for more curve). ===== */}
+      {customTooltip && (
+        <div
+          className="fixed z-50 px-2 py-1 text-xs rounded-md shadow-lg pointer-events-none"
+          style={{
+            left: customTooltip.x,
+            top: customTooltip.y,
+            backgroundColor: "var(--vsc-editor-background, #1e1e1e)",
+            color: "var(--vsc-foreground)",
+            border: "1px solid var(--vsc-side-bar-border)",
+            maxWidth: "320px",
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+          }}
+        >
+          {customTooltip.text}
+        </div>
+      )}
     </div>
   );
 };

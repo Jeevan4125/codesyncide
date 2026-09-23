@@ -4,7 +4,7 @@ import React, { useState, useCallback, useEffect } from 'react';
 import { useSnapshotStore } from '../../../store/snapshotStore';
 import { snapshotService } from '../../../services/snapshotService';
 import { SnapshotCompareResult } from '../../../types/snapshot';
-import { X, File, GitBranch, Clock, ChevronRight, ChevronDown } from 'lucide-react';
+import { X, ChevronRight, ChevronDown } from 'lucide-react';
 
 interface SnapshotCompareProps {
   snapshotAId: string;
@@ -34,8 +34,7 @@ const SnapshotCompare: React.FC<SnapshotCompareProps> = ({
       const result = await snapshotService.compareSnapshots(snapshotAId, snapshotBId);
       if (result) {
         setCompareResult(result);
-        // Expand all files by default
-        const allPaths = new Set(result.changedFiles.map(f => f.path));
+        const allPaths = new Set(result.changedFiles.map((f) => f.path));
         setExpandedFiles(allPaths);
       }
       setIsLoading(false);
@@ -61,7 +60,7 @@ const SnapshotCompare: React.FC<SnapshotCompareProps> = ({
   };
 
   const toggleFile = useCallback((path: string) => {
-    setExpandedFiles(prev => {
+    setExpandedFiles((prev) => {
       const newSet = new Set(prev);
       if (newSet.has(path)) {
         newSet.delete(path);
@@ -74,19 +73,27 @@ const SnapshotCompare: React.FC<SnapshotCompareProps> = ({
 
   const getStatusIcon = (status: string) => {
     switch (status) {
-      case 'added': return '➕';
-      case 'modified': return '📝';
-      case 'deleted': return '➖';
-      default: return '●';
+      case 'added':
+        return '➕';
+      case 'modified':
+        return '📝';
+      case 'deleted':
+        return '➖';
+      default:
+        return '●';
     }
   };
 
   const getStatusColor = (status: string) => {
     switch (status) {
-      case 'added': return 'text-green-500';
-      case 'modified': return 'text-yellow-500';
-      case 'deleted': return 'text-red-500';
-      default: return 'text-secondary/40';
+      case 'added':
+        return 'text-green-500';
+      case 'modified':
+        return 'text-yellow-500';
+      case 'deleted':
+        return 'text-red-500';
+      default:
+        return 'text-secondary/40';
     }
   };
 
@@ -133,7 +140,9 @@ const SnapshotCompare: React.FC<SnapshotCompareProps> = ({
           Compare
         </div>
         <button
+          type="button"
           onClick={onClose}
+          aria-label="Close comparison"
           className="p-0.5 rounded hover:bg-btn-hover/30 text-secondary/40 hover:text-secondary transition-colors"
         >
           <X size={14} />
@@ -143,9 +152,9 @@ const SnapshotCompare: React.FC<SnapshotCompareProps> = ({
       {/* Summary */}
       <div className="space-y-1 mb-3">
         <div className="flex items-center justify-between text-xs">
-          <span className="text-secondary/60">{snapshotA.name}</span>
-          <span className="text-secondary/40">vs</span>
-          <span className="text-secondary/60">{snapshotB.name}</span>
+          <span className="text-secondary/60 truncate" title={snapshotA.name}>{snapshotA.name}</span>
+          <span className="text-secondary/40 flex-shrink-0 px-1">vs</span>
+          <span className="text-secondary/60 truncate" title={snapshotB.name}>{snapshotB.name}</span>
         </div>
         <div className="flex items-center justify-between text-[9px] text-secondary/40">
           <span>{formatDate(snapshotA.createdAt)} {formatTime(snapshotA.createdAt)}</span>
@@ -174,16 +183,30 @@ const SnapshotCompare: React.FC<SnapshotCompareProps> = ({
       <div className="space-y-0.5 max-h-[250px] overflow-y-auto">
         {changedFiles.map((file) => {
           const isExpanded = expandedFiles.has(file.path);
-          const diff = compareResult.fileDiffs.find(d => d.path === file.path);
+          const diff = compareResult.fileDiffs.find((d) => d.path === file.path);
           const isSelected = selectedFile === file.path;
 
           return (
             <div key={file.path}>
               <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={isExpanded}
+                aria-label={`${file.name}, ${file.status}`}
                 className={`flex items-center justify-between px-2 py-1 rounded text-[9px] cursor-pointer transition-colors ${
                   isSelected ? 'bg-btn-hover/30' : 'hover:bg-btn-hover/20'
                 }`}
-                onClick={() => toggleFile(file.path)}
+                onClick={() => {
+                  setSelectedFile(file.path);
+                  toggleFile(file.path);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedFile(file.path);
+                    toggleFile(file.path);
+                  }
+                }}
               >
                 <div className="flex items-center gap-1.5 flex-1 min-w-0">
                   <span className="flex-shrink-0">
@@ -192,7 +215,7 @@ const SnapshotCompare: React.FC<SnapshotCompareProps> = ({
                   <span className={`${getStatusColor(file.status)}`}>
                     {getStatusIcon(file.status)}
                   </span>
-                  <span className="truncate text-secondary/80">{file.name}</span>
+                  <span className="truncate text-secondary/80" title={file.name}>{file.name}</span>
                   {file.status === 'added' && (
                     <span className="text-[7px] text-green-500/60 ml-auto">+</span>
                   )}
@@ -202,7 +225,6 @@ const SnapshotCompare: React.FC<SnapshotCompareProps> = ({
                 </div>
               </div>
 
-              {/* Diff preview */}
               {isExpanded && diff && (
                 <div
                   className="mt-0.5 ml-6 p-1.5 rounded text-[8px] font-mono overflow-x-auto"
@@ -232,12 +254,14 @@ const SnapshotCompare: React.FC<SnapshotCompareProps> = ({
       {/* Actions */}
       <div className="flex gap-2 mt-3 pt-3 border-t border-[var(--vsc-side-bar-border)]">
         <button
+          type="button"
           onClick={() => onRestore(snapshotBId)}
-          className="flex-1 py-1 rounded text-[9px] font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+          className="flex-1 py-1 rounded text-[9px] font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors truncate"
         >
           Restore {snapshotB.name}
         </button>
         <button
+          type="button"
           onClick={onClose}
           className="px-3 py-1 rounded text-[9px] font-medium text-secondary hover:bg-btn-hover/30 hover:text-primary transition-colors"
         >
@@ -247,5 +271,6 @@ const SnapshotCompare: React.FC<SnapshotCompareProps> = ({
     </div>
   );
 };
+
 
 export default SnapshotCompare;

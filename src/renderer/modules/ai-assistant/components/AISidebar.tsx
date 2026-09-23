@@ -250,13 +250,13 @@ const AISidebar: React.FC<AISidebarProps> = ({
         border: "1px solid var(--vsc-side-bar-border)",
         overflow: "hidden",
         boxShadow: "0 4px 24px rgba(0, 0, 0, 0.08), 0 1px 4px rgba(0, 0, 0, 0.04)",
-        margin: "4px 0 4px 4px",
+        margin: "4px",
         width: `${sidebarWidth}px`,
         // ✅ FIX: these three lines stop the sidebar (and its siblings, like the
         // editor panel) from growing/shifting upward when new messages or a
         // taller textarea change the content height inside.
-        height: "100%",
-        maxHeight: "100%",
+        height: "calc(100% - 8px)",
+        maxHeight: "calc(100% - 8px)",
         minHeight: 0,
         transition: isResizing ? 'none' : 'width 0.15s ease-out',
       }}

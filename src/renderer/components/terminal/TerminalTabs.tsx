@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { X, Plus, Terminal, ChevronDown, Pin, MoreHorizontal } from 'lucide-react';
-import { TerminalSession, TerminalStatus, useTerminalStore } from '../../store/terminalStore';
+import { TerminalSession, TerminalStatus, TerminalProfile, useTerminalStore } from '../../store/terminalStore';
 
 interface TerminalTabsProps {
   terminals: TerminalSession[];
@@ -37,6 +37,13 @@ const TerminalTabs: React.FC<TerminalTabsProps> = ({
   const newMenuRef = useRef<HTMLDivElement>(null);
 
   const { selectedProfile, setSelectedProfile } = useTerminalStore();
+  const [availableProfiles, setAvailableProfiles] = useState<Array<{ id: TerminalProfile; label: string }>>([
+    { id: 'pwsh', label: 'PowerShell 7' },
+    { id: 'powershell', label: 'Windows PowerShell' },
+    { id: 'cmd', label: 'Command Prompt' },
+    { id: 'bash', label: 'Git Bash' },
+    { id: 'zsh', label: 'Zsh' },
+  ]);
 
   useEffect(() => {
     if (renamingId && inputRef.current) {
@@ -44,6 +51,31 @@ const TerminalTabs: React.FC<TerminalTabsProps> = ({
       inputRef.current.select();
     }
   }, [renamingId]);
+
+  useEffect(() => {
+    const api = (window as any).electronAPI;
+    if (!api?.terminal?.listShells) return;
+
+    api.terminal.listShells().then((result: any) => {
+      if (!result?.success || !Array.isArray(result.shells)) return;
+      const normalized = result.shells.map((shell: any) => {
+        const profile = String(shell.profile || 'cmd');
+        const labelMap: Record<string, string> = {
+          pwsh: 'PowerShell 7',
+          powershell: 'Windows PowerShell',
+          cmd: 'Command Prompt',
+          bash: 'Git Bash',
+          zsh: 'Zsh',
+        };
+        return { id: profile as TerminalProfile, label: labelMap[profile] || profile };
+      });
+      if (normalized.length > 0) {
+        setAvailableProfiles(normalized);
+      }
+    }).catch(() => {
+      // keep the built-in fallback list when shell detection is unavailable
+    });
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -72,14 +104,6 @@ const TerminalTabs: React.FC<TerminalTabsProps> = ({
   }, []);
 
   const getStatusColor = (status: TerminalStatus) => STATUS_COLORS[status] || 'var(--vsc-description-foreground)';
-
-  const availableProfiles = [
-    { id: 'pwsh', label: 'PowerShell 7' },
-    { id: 'powershell', label: 'Windows PowerShell' },
-    { id: 'cmd', label: 'Command Prompt' },
-    { id: 'bash', label: 'Bash' },
-    { id: 'zsh', label: 'Zsh' },
-  ];
 
   return (
     <div 

@@ -40,7 +40,7 @@ const HubContent: React.FC<HubContentProps> = ({ tab }) => {
             <div className="text-2xl mb-2">🚧</div>
             <div className="text-sm font-medium">Coming Soon</div>
             <div className="text-xs mt-1 text-secondary/40">
-              This CodeSync Hub feature will be available in a future phase.
+              This Developer Hub feature will be available in a future phase.
             </div>
           </div>
         </div>

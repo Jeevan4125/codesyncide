@@ -50,6 +50,26 @@ export function useRegisterCoreCommands({
 
     const unregister = CommandRegistry.registerMany([
       {
+        id: "workbench.action.showCommands",
+        title: "Command Palette",
+        category: "General",
+        shortcut: "Ctrl+Shift+P",
+        keybinding: "ctrl+shift+p",
+        run: () => {
+          window.dispatchEvent(new CustomEvent('openCommandPalette'));
+        },
+      },
+      {
+        id: "workbench.action.quickOpen",
+        title: "Quick Open",
+        category: "General",
+        shortcut: "Ctrl+P",
+        keybinding: "ctrl+p",
+        run: () => {
+          window.dispatchEvent(new CustomEvent('openQuickOpen'));
+        },
+      },
+      {
         id: "workbench.action.openSettings",
         title: "Open Settings",
         category: "Preferences",

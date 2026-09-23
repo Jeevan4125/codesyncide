@@ -59,7 +59,7 @@ const WelcomeScreen: React.FC = () => {
 
             {/* App name */}
             <h1 className="text-[38px] leading-tight font-bold text-primary tracking-tight mb-3">
-              CodeSync IDE
+              C2X
             </h1>
 
             {/* Tagline */}

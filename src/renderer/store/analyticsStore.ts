@@ -1,71 +1,47 @@
 // src/renderer/store/analyticsStore.ts
-
 import { create } from 'zustand';
-import { ProjectAnalytics, DeveloperRecommendation } from '../types/analytics';
+import { ProjectAnalytics, AnalyticsProgress } from '../types/analytics';
+
+type ConnectionStatus = 'connecting' | 'live' | 'offline';
 
 interface AnalyticsState {
   analytics: ProjectAnalytics | null;
   isLoading: boolean;
   isDeepAnalyzing: boolean;
+  progress: AnalyticsProgress | null;
   error: string | null;
   lastUpdated: number | null;
-  selectedFile: string | null;
-  selectedMetric: string | null;
-}
+  connectionStatus: ConnectionStatus;
 
-interface AnalyticsActions {
   setAnalytics: (analytics: ProjectAnalytics) => void;
-  setLoading: (isLoading: boolean) => void;
-  setDeepAnalyzing: (isDeepAnalyzing: boolean) => void;
+  setLoading: (loading: boolean) => void;
+  setDeepAnalyzing: (deep: boolean) => void;
+  setProgress: (progress: AnalyticsProgress | null) => void;
   setError: (error: string | null) => void;
-  setSelectedFile: (filePath: string | null) => void;
-  setSelectedMetric: (metric: string | null) => void;
-  clear: () => void;
-  updateRecommendations: (recommendations: DeveloperRecommendation[]) => void;
+  setConnectionStatus: (status: ConnectionStatus) => void;
 }
 
-type AnalyticsStore = AnalyticsState & AnalyticsActions;
-
-const initialState: AnalyticsState = {
+export const useAnalyticsStore = create<AnalyticsState>((set) => ({
   analytics: null,
   isLoading: false,
   isDeepAnalyzing: false,
+  progress: null,
   error: null,
   lastUpdated: null,
-  selectedFile: null,
-  selectedMetric: null,
-};
+  connectionStatus: 'connecting',
 
-export const useAnalyticsStore = create<AnalyticsStore>((set, get) => ({
-  ...initialState,
-
-  setAnalytics: (analytics) => set({ 
-    analytics, 
-    lastUpdated: Date.now(),
-    error: null 
-  }),
-
+  setAnalytics: (analytics) =>
+    set({
+      analytics,
+      isLoading: false,
+      isDeepAnalyzing: false,
+      progress: null,
+      error: null,
+      lastUpdated: Date.now(),
+    }),
   setLoading: (isLoading) => set({ isLoading }),
-
   setDeepAnalyzing: (isDeepAnalyzing) => set({ isDeepAnalyzing }),
-
-  setError: (error) => set({ error }),
-
-  setSelectedFile: (filePath) => set({ selectedFile: filePath }),
-
-  setSelectedMetric: (metric) => set({ selectedMetric: metric }),
-
-  clear: () => set(initialState),
-
-  updateRecommendations: (recommendations) => {
-    const state = get();
-    if (state.analytics) {
-      set({
-        analytics: {
-          ...state.analytics,
-          recommendations,
-        },
-      });
-    }
-  },
+  setProgress: (progress) => set({ progress }),
+  setError: (error) => set({ error, isLoading: false, isDeepAnalyzing: false }),
+  setConnectionStatus: (connectionStatus) => set({ connectionStatus }),
 }));

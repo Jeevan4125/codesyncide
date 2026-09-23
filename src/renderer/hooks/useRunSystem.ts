@@ -30,6 +30,10 @@ export function useRunSystem() {
     runManager.clearAllSessions();
   }, [runManager]);
 
+  const stopRun = useCallback(() => {
+    runManager.stopRun();
+  }, [runManager]);
+
   return {
     runCurrentFile,
     getCurrentSession,
@@ -37,5 +41,6 @@ export function useRunSystem() {
     getAllSessions,
     clearSession,
     clearAllSessions,
+    stopRun,
   };
 }

@@ -268,7 +268,7 @@ export class RunManager {
             type: 'project',
             name: pkg.name || 'Project',
             command: this.getPackageManagerCommand(pm),
-            args: [pm === 'npm' ? 'run' : '', script].filter(Boolean),
+            args: this.getScriptArgs(pm, script),
             cwd: workspacePath,
             packageManager: pm,
             runtime: 'node',
@@ -296,7 +296,7 @@ export class RunManager {
           type: 'fullstack',
           name: pkg.name || 'Full Stack',
           command: this.getPackageManagerCommand(pm),
-          args: [pm === 'npm' ? 'run' : '', script].filter(Boolean),
+          args: this.getScriptArgs(pm, script),
           cwd: workspacePath,
           packageManager: pm,
           runtime: 'node',
@@ -401,7 +401,7 @@ export class RunManager {
       type: 'frontend',
       name: pkg.name || 'Frontend',
       command: this.getPackageManagerCommand(pm),
-      args: [pm === 'npm' ? 'run' : '', command].filter(Boolean),
+      args: this.getScriptArgs(pm, command),
       cwd: workspacePath,
       runtime: framework.toLowerCase(),
       packageManager: pm,
@@ -426,7 +426,7 @@ export class RunManager {
       type: 'backend',
       name: pkg.name || 'Backend',
       command: this.getPackageManagerCommand(pm),
-      args: [pm === 'npm' ? 'run' : '', command].filter(Boolean),
+      args: this.getScriptArgs(pm, command),
       cwd: workspacePath,
       runtime: framework.toLowerCase(),
       packageManager: pm,
@@ -525,22 +525,10 @@ export class RunManager {
   private async detectSingleFile(workspacePath: string, activeFile: { name: string; path: string; content: string }): Promise<ProjectDetectionResult | null> {
     const extension = activeFile.name.split('.').pop()?.toLowerCase() || '';
 
-    // HTML - open in browser
+    // Plain HTML is handled by the internal Live Server flow. Do not open it
+    // through the operating-system default browser from the run detector.
     if (['html', 'htm'].includes(extension)) {
-      const api = (window as any).electronAPI;
-      if (api?.openWithDefaultApp) {
-        await api.openWithDefaultApp(activeFile.path);
-        this.displayStatusMessage(`\x1b[36m[CodeSync] Opening ${activeFile.name} in browser\x1b[0m\r\n`);
-        return null;
-      }
-      return {
-        type: 'file',
-        name: activeFile.name,
-        command: 'open',
-        args: [activeFile.path],
-        cwd: workspacePath,
-        runtime: 'browser',
-      };
+      return null;
     }
 
     const commands: Record<string, { command: string; args: string[]; runtime: string }> = {
@@ -689,6 +677,10 @@ export class RunManager {
     }
   }
 
+  private getScriptArgs(pm: PackageManager, script: string): string[] {
+    return pm === 'npm' || pm === 'unknown' ? ['run', script] : [script];
+  }
+
   private getPreferredCommand(scripts: Record<string, string>, preferences: string[]): string {
     for (const pref of preferences) {
       if (scripts[pref]) return pref;
@@ -746,6 +738,12 @@ export class RunManager {
       return Promise.reject(new Error('Failed to create terminal'));
     }
 
+    const terminalReady = await this.waitForTerminalReady(terminalId);
+    if (!terminalReady) {
+      this.displayStatusMessage('\x1b[31m[CodeSync] Error: Terminal did not become ready\x1b[0m\r\n');
+      return Promise.reject(new Error('Terminal did not become ready'));
+    }
+
     const sessionId = `run-${Date.now()}`;
     const session: RunSession = {
       id: sessionId,
@@ -777,8 +775,11 @@ export class RunManager {
     // This is the ONLY thing sent to shell stdin
     const api = (window as any).electronAPI;
     if (api && api.terminal) {
-      // Send the command with newline to execute it
-      await api.terminal.write(terminalId, commandStr + '\n').catch((err: Error) => {
+      // Reset a possible PowerShell continuation prompt, then submit with
+      // carriage return, matching Enter from the interactive xterm session.
+      await api.terminal.write(terminalId, '\x03').catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await api.terminal.write(terminalId, commandStr + '\r').catch((err: Error) => {
         console.error('Failed to send command to terminal:', err);
         this.displayStatusMessage(`\x1b[31m[CodeSync] Error: Failed to execute command\x1b[0m\r\n`);
         this.displayStatusMessage(`\x1b[31m[CodeSync] ${err.message}\x1b[0m\r\n`);
@@ -793,6 +794,24 @@ export class RunManager {
     this.setupExitListener(terminalId, session);
 
     return session;
+  }
+
+  private async waitForTerminalReady(terminalId: string, timeoutMs = 8000): Promise<boolean> {
+    const api = (window as any).electronAPI;
+    if (!api?.terminal?.getStatus) return false;
+
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < timeoutMs) {
+      try {
+        const status = await api.terminal.getStatus(terminalId);
+        if (status.exists && status.status === 'running') return true;
+        if (status.status === 'error' || status.status === 'exited') return false;
+      } catch {
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return false;
   }
 
   private setupExitListener(terminalId: string, session: RunSession) {
@@ -841,6 +860,11 @@ export class RunManager {
       const terminalId = terminalStore.addTerminal(undefined, config.cwd);
       config.terminalId = terminalId;
 
+      if (!(await this.waitForTerminalReady(terminalId))) {
+        config.status = 'failed';
+        continue;
+      }
+
       const commandStr = this.buildCommandString(config);
       this.displayStatusMessage(`\x1b[36m[CodeSync] Starting ${config.name}\x1b[0m\r\n`);
       this.displayStatusMessage(`\x1b[36m[CodeSync] Command: ${commandStr}\x1b[0m\r\n`);
@@ -850,8 +874,9 @@ export class RunManager {
 
       const api = (window as any).electronAPI;
       if (api && api.terminal) {
-        // Send ONLY the command
-        await api.terminal.write(terminalId, commandStr + '\n').catch(() => {});
+        await api.terminal.write(terminalId, '\x03').catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await api.terminal.write(terminalId, commandStr + '\r').catch(() => {});
       }
     }
 
@@ -892,7 +917,8 @@ export class RunManager {
 
     // Write the message to the terminal as display text
     // The message is written as-is and displayed by xterm.js
-    api.terminal.write(targetTerminalId, message).catch(() => {});
+    const output = api.terminal.output || api.terminal.write;
+    output(targetTerminalId, message).catch(() => {});
   }
 
   private openTerminalPanel() {

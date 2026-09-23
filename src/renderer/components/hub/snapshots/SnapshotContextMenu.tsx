@@ -14,6 +14,7 @@ interface SnapshotContextMenuProps {
   onStar: () => void;
   onUnstar: () => void;
   onRename: () => void;
+  onViewDetails?: () => void;  // NEW
 }
 
 const SnapshotContextMenu: React.FC<SnapshotContextMenuProps> = ({
@@ -27,6 +28,7 @@ const SnapshotContextMenu: React.FC<SnapshotContextMenuProps> = ({
   onStar,
   onUnstar,
   onRename,
+  onViewDetails,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -57,11 +59,13 @@ const SnapshotContextMenu: React.FC<SnapshotContextMenuProps> = ({
     top: Math.min(y, window.innerHeight - 300),
     zIndex: 1000,
     minWidth: '180px',
-    backgroundColor: 'var(--vsc-sideBar-background)',
-    border: '1px solid var(--vsc-side-bar-border)',
-    borderRadius: '6px',
-    boxShadow: '0 8px 32px rgba(0, 0, 0, 0.4)',
+    backgroundColor: 'var(--vsc-sideBar-background, #1e1e1e)',
+    border: '1px solid var(--vsc-side-bar-border, #2d2d2d)',
+    borderRadius: '8px',
+    boxShadow: '0 8px 32px rgba(0, 0, 0, 0.5)',
     padding: '4px',
+    backdropFilter: 'blur(8px)',
+    WebkitBackdropFilter: 'blur(8px)',
   };
 
   const menuItemStyle: React.CSSProperties = {
@@ -71,7 +75,7 @@ const SnapshotContextMenu: React.FC<SnapshotContextMenuProps> = ({
     width: '100%',
     padding: '6px 12px',
     fontSize: '11px',
-    color: 'var(--vsc-foreground)',
+    color: 'var(--vsc-foreground, #cccccc)',
     backgroundColor: 'transparent',
     border: 'none',
     borderRadius: '4px',
@@ -81,6 +85,16 @@ const SnapshotContextMenu: React.FC<SnapshotContextMenuProps> = ({
 
   return (
     <div ref={menuRef} style={menuStyle}>
+      <button style={menuItemStyle} onClick={() => { 
+        if (onViewDetails) {
+          onViewDetails();
+        } else {
+          onOpen();
+        }
+        onClose(); 
+      }}>
+        👁️ Details
+      </button>
       <button style={menuItemStyle} onClick={() => { onOpen(); onClose(); }}>
         📄 Open
       </button>
@@ -100,10 +114,10 @@ const SnapshotContextMenu: React.FC<SnapshotContextMenuProps> = ({
         {snapshot.isStarred ? '☆ Unstar' : '⭐ Star'}
       </button>
 
-      <hr style={{ borderColor: 'var(--vsc-side-bar-border)', margin: '4px 8px' }} />
+      <hr style={{ borderColor: 'var(--vsc-side-bar-border, #2d2d2d)', margin: '4px 8px' }} />
 
       <button
-        style={{ ...menuItemStyle, color: 'var(--vsc-errorForeground)' }}
+        style={{ ...menuItemStyle, color: 'var(--vsc-errorForeground, #f48771)' }}
         onClick={() => { onDelete(); onClose(); }}
       >
         🗑 Delete

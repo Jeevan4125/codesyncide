@@ -81,7 +81,7 @@ import { safePrompt, safeConfirm, safeAlert } from '../../utils/dialogUtils';
 // ===== WORKSPACE STORE IMPORTS =====
 import { useWorkspaceStore } from '../../store/workspaceStore';
 // ===== FIX: import PanelTab so BottomPanel tab state has ONE canonical type =====
-import { useTerminalStore, PanelTab } from '../../store/terminalStore';
+import { PanelTab, useTerminalStore } from '../../store/terminalStore';
 
 // ===== RUN SYSTEM IMPORTS =====
 import { useRunSystem } from '../../hooks/useRunSystem';
@@ -243,10 +243,18 @@ const IDEWorkspace: React.FC = () => {
 
   // ===== WORKSPACE AND TERMINAL STORE =====
   const { setWorkspace, workspacePath, clearWorkspace } = useWorkspaceStore();
-  const { addTerminal, terminals } = useTerminalStore();
 
   // ===== RUN SYSTEM =====
-  const { runCurrentFile } = useRunSystem();
+  const { runCurrentFile, stopRun } = useRunSystem();
+  const {
+    addTerminal,
+    splitTerminal,
+    clearTerminal,
+    killTerminal,
+    terminals,
+    activeTerminalId,
+    setActiveTerminal,
+  } = useTerminalStore();
 
   const editorPanelRef = useRef<EditorPanelHandle | null>(null);
   const editorRef = useRef<any>(null);
@@ -956,6 +964,13 @@ const handleOpenFileByPath = useCallback(
     setMainPanelView('collaboration');
     setIsRightSidebarOpen(true);
   }, []);
+
+  useRegisterCoreCommands({
+    toggleSidebar: () => setIsSidebarOpen((open) => !open),
+    toggleTerminal,
+    exitCollaborationView: () => setMainPanelView('editor'),
+  });
+  useKeyboardShortcutManager();
 
   const handleCloseCollaboration = useCallback(() => {
     if (isInRoom) {
@@ -1877,6 +1892,51 @@ useEffect(() => {
   };
 }, [openFiles, setActiveFileId, showToast, setOpenFiles, setMainPanelView]);
 
+  useEffect(() => {
+    const handleOpenLiveServer = async (event: CustomEvent<{ path?: string }>) => {
+      setIsTerminalOpen(true);
+      try {
+        const before = await window.electronAPI?.terminal?.listPorts?.();
+        const existingPorts = new Set((before?.ports || []).map((item) => item.port));
+        const session = await runCurrentFile();
+        if (!session) {
+          const filePath = event.detail?.path;
+          const directory = filePath?.replace(/[\\/][^\\/]*$/, '');
+          const staticResult = directory
+            ? await window.electronAPI?.preview?.serveDirectory?.(directory)
+            : null;
+          if (!staticResult?.success || !staticResult.url) {
+            showToast(staticResult?.error || 'Unable to start the project server', 'error');
+            return;
+          }
+          window.dispatchEvent(new CustomEvent('openLocalhostPreview', { detail: { url: staticResult.url } }));
+          return;
+        }
+
+        // Wait for the server started by this action to bind a new port.
+        let port;
+        for (let attempt = 0; attempt < 12 && !port; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          const result = await window.electronAPI?.terminal?.listPorts?.();
+          port = result?.ports?.find((item) => !existingPorts.has(item.port) && [5173, 5174, 3000, 4173, 8080].includes(item.port));
+        }
+        if (!port) {
+          const result = await window.electronAPI?.terminal?.listPorts?.();
+          port = result?.ports?.find((item) => [5173, 5174, 3000, 4173, 8080].includes(item.port));
+        }
+        const url = port?.url || 'http://localhost:5173';
+        window.dispatchEvent(new CustomEvent('openLocalhostPreview', { detail: { url } }));
+      } catch (error) {
+        console.error('[IDEWorkspace] Live Server failed:', error);
+        showToast('Unable to start Live Server', 'error');
+      }
+    };
+
+    const listener = (event: Event) => handleOpenLiveServer(event as CustomEvent<{ path?: string }>);
+    window.addEventListener('openLiveServer', listener);
+    return () => window.removeEventListener('openLiveServer', listener);
+  }, [runCurrentFile, setIsTerminalOpen, showToast]);
+
   const handleOpenFile = useCallback(async () => {
     const api = window.electronAPI;
     if (!api) {
@@ -2129,17 +2189,122 @@ const handleCloseFolder = useCallback(async () => {
 
   const handleRun = useCallback(async () => {
     console.log('[IDEWorkspace] Run button clicked - Smart Run System');
-    
+
     setIsTerminalOpen(true);
-    
-    const session = await runCurrentFile();
-    
-    if (!session) {
-      showToast('No runnable configuration found', 'info');
-    } else {
-      showToast(`Running: ${session.name}`, 'success');
+    try {
+      const session = await runCurrentFile();
+
+      if (!session) {
+        showToast('No runnable configuration found', 'info');
+      } else {
+        showToast(`Running: ${session.name}`, 'success');
+      }
+    } catch (error) {
+      console.error('[IDEWorkspace] Run failed:', error);
+      showToast(error instanceof Error ? error.message : 'Unable to start the project', 'error');
     }
   }, [runCurrentFile, setIsTerminalOpen, showToast]);
+
+  const handleGoLive = useCallback(() => {
+    if (activeFileInfo?.name.toLowerCase() === 'index.html') {
+      window.dispatchEvent(new CustomEvent('openLiveServer', {
+        detail: { path: activeFileInfo.path },
+      }));
+      return;
+    }
+
+    void handleRun();
+  }, [activeFileInfo, handleRun]);
+
+  const runInTerminal = useCallback(async (command: string) => {
+    let terminalId = activeTerminalId;
+    if (!terminalId) terminalId = addTerminal(undefined, workspacePath || undefined);
+    setActiveTerminal(terminalId);
+    setIsTerminalOpen(true);
+    const api = window.electronAPI;
+    if (!api?.terminal) return;
+    const status = await api.terminal.getStatus(terminalId);
+    if (!status.exists) return;
+    await api.terminal.write(terminalId, '\x03').catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await api.terminal.write(terminalId, `${command}\r`);
+  }, [activeTerminalId, addTerminal, setActiveTerminal, setIsTerminalOpen, workspacePath]);
+
+  const handleRunTask = useCallback(async () => {
+    await handleRun();
+  }, [handleRun]);
+
+  const handleRunBuildTask = useCallback(async () => {
+    await runInTerminal('npm run build');
+  }, [runInTerminal]);
+
+  const handleRunActiveFile = useCallback(async () => {
+    await handleRun();
+  }, [handleRun]);
+
+  const handleRunSelectedText = useCallback(async () => {
+    const editor = getEditorInstance();
+    const selection = editor?.getSelection?.();
+    const model = editor?.getModel?.();
+    if (!selection || !model || selection.isEmpty?.()) {
+      showToast('Select code in the editor first', 'info');
+      return;
+    }
+    const selectedText = model.getValueInRange(selection).trim();
+    if (!selectedText) return;
+    const language = model.getLanguageId?.() || '';
+    const command = language.includes('python') ? `python -c "${selectedText.replace(/"/g, '\\"').replace(/\r?\n/g, '; ')}"` : `node -e "${selectedText.replace(/"/g, '\\"').replace(/\r?\n/g, '; ')}"`;
+    await runInTerminal(command);
+  }, [runInTerminal, showToast]);
+
+  const handleSelectDebugger = useCallback(async (debuggerId: string) => {
+    if (debuggerId === 'node' || debuggerId === 'python') {
+      await handleRun();
+      return;
+    }
+    if (debuggerId === 'chrome' || debuggerId === 'edge' || debuggerId === 'browser') {
+      if (activeFileInfo?.name.toLowerCase() === 'index.html') {
+        window.dispatchEvent(new CustomEvent('openLiveServer', { detail: { path: activeFileInfo.path } }));
+      } else {
+        showToast('Open index.html to debug a web app', 'info');
+      }
+      return;
+    }
+    showToast(`${debuggerId} debugger is not configured in this workspace`, 'info');
+  }, [activeFileInfo, handleRun, showToast]);
+
+  const handleJavaScriptDebugTerminal = useCallback(async () => {
+    await runInTerminal('node --inspect');
+    showToast('JavaScript Debug Terminal started', 'success');
+  }, [runInTerminal, showToast]);
+
+  const handleDebugUrl = useCallback((url: string) => {
+    window.dispatchEvent(new CustomEvent('openLocalhostPreview', { detail: { url } }));
+  }, []);
+
+  const handleShowRunningTasks = useCallback(() => {
+    const running = terminals.filter((terminal) => terminal.status === 'running').length;
+    setIsTerminalOpen(true);
+    showToast(`${running} running terminal task${running === 1 ? '' : 's'}`, 'info');
+  }, [setIsTerminalOpen, showToast, terminals]);
+
+  const handleRestartRunningTask = useCallback(async () => {
+    stopRun();
+    await handleRun();
+  }, [handleRun, stopRun]);
+
+  const handleTerminateTask = useCallback(() => {
+    stopRun();
+    showToast('Running task terminated', 'info');
+  }, [showToast, stopRun]);
+
+  const handleNewTerminalWindow = useCallback(() => {
+    window.electronAPI?.openNewWindow?.(workspacePath || null);
+  }, [workspacePath]);
+
+  const handleConfigureTasks = useCallback(() => {
+    showToast('Task configuration uses package.json scripts and project files', 'info');
+  }, [showToast]);
 
   const handleFileSelect = useCallback(
     (item: FileItem) => {
@@ -2539,6 +2704,12 @@ const handleCloseAllEditors = useCallback(() => {
       if (rootTrees.length === 0 || !api) return;
       const targetPath = findPathInForest(rootTrees, fileId);
       if (!targetPath) return;
+
+      if (targetPath.split(/[\\/]/).pop()?.toLowerCase() === 'index.html') {
+        window.dispatchEvent(new CustomEvent('openLiveServer', { detail: { path: targetPath } }));
+        return;
+      }
+
       const result = await api.openWithDefaultApp(targetPath);
       if (!result.success) {
         showToast(result.error ?? 'Could not open file', 'error');
@@ -3558,13 +3729,6 @@ const handleFindFileReferences = useCallback((path: string) => {
     setShowEncodingModal(false);
   }, [showToast]);
 
-  useEffect(() => {
-    if (workspacePath && terminals.length === 0) {
-      console.log('[IDEWorkspace] Workspace set, creating initial terminal:', workspacePath);
-      addTerminal(undefined, workspacePath);
-    }
-  }, [workspacePath, terminals.length, addTerminal]);
-
   const workspaceDisplayName =
     rootTrees.length === 0
       ? null
@@ -4035,6 +4199,22 @@ const handleFindFileReferences = useCallback((path: string) => {
         onToggleAI={toggleAI}
         onToggleRightSidebar={() => setIsRightSidebarOpen(!isRightSidebarOpen)}
         onRun={handleRun}
+        onRunWithoutDebugging={handleRun}
+        onStopDebugging={handleTerminateTask}
+        onNewTerminal={() => addTerminal(undefined, workspacePath || undefined)}
+        onSplitTerminal={() => splitTerminal(activeTerminalId || undefined)}
+        onNewTerminalWindow={handleNewTerminalWindow}
+        onRunTask={handleRunTask}
+        onRunBuildTask={handleRunBuildTask}
+        onRunActiveFile={handleRunActiveFile}
+        onRunSelectedText={handleRunSelectedText}
+        onShowRunningTasks={handleShowRunningTasks}
+        onRestartRunningTask={handleRestartRunningTask}
+        onTerminateTask={handleTerminateTask}
+        onConfigureTasks={handleConfigureTasks}
+        onConfigureBuildTask={handleConfigureTasks}
+        onClearTerminal={() => activeTerminalId && clearTerminal(activeTerminalId)}
+        onKillTerminal={() => activeTerminalId && killTerminal(activeTerminalId)}
         onSettings={handleSettings}
         onOpenFileByPath={handleOpenFileByPath}
         onGoToSymbolInWorkspace={handleGoToSymbol}
@@ -4093,6 +4273,10 @@ const handleFindFileReferences = useCallback((path: string) => {
           onCopyPath={handleCopyPathFromExplorer}
           onCopyRelativePath={handleCopyRelativePathFromExplorer}
           onRunFile={handleRunFile}
+          onRunAndDebug={handleRun}
+          onSelectDebugger={handleSelectDebugger}
+          onJsDebugTerminal={handleJavaScriptDebugTerminal}
+          onDebugUrl={handleDebugUrl}
           onAddToChat={handleAddToChat}
           onFindReferences={handleFindReferences}
           hasClipboardItem={clipboardItem !== null}
@@ -4148,7 +4332,14 @@ const handleFindFileReferences = useCallback((path: string) => {
           }
         />
 
-        <div className="flex-1 flex flex-col overflow-hidden min-w-0 min-h-0">
+        <div
+          className="flex-1 flex flex-col overflow-hidden min-w-0 min-h-0"
+          style={{
+            height: 'calc(100% - 8px)',
+            minHeight: 0,
+            margin: '0 0 4px',
+          }}
+        >
           <div className="flex-1 flex overflow-hidden min-h-0">
             <div 
               className="flex-1 overflow-hidden relative"
@@ -4251,7 +4442,7 @@ const handleFindFileReferences = useCallback((path: string) => {
           </div>
 
           {isTerminalOpen && (
-            <div className="flex-shrink-0 overflow-visible" style={{ maxHeight: "40%" }}>
+            <div className="flex-shrink-0 overflow-visible" style={{ maxHeight: "70vh" }}>
               <BottomPanel
                 onClose={() => setIsTerminalOpen(false)}
                 problems={diagnosticProblems}
@@ -4293,7 +4484,7 @@ const handleFindFileReferences = useCallback((path: string) => {
         language={currentLanguage}
         isInRoom={isInRoom}
         isConnected={isConnected}
-        onGoLiveClick={handleCollaborationClick}
+        onGoLiveClick={handleGoLive}
         onProblemsClick={() => {
           setIsTerminalOpen(true);
           setActiveBottomPanel('problems');

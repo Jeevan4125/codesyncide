@@ -97,6 +97,7 @@ interface SidebarProps {
 
   // Run & Debug related props
   onRunAndDebug?: () => void;
+  onSelectDebugger?: (debuggerId: string) => void;
   onJsDebugTerminal?: () => void;
   onDebugUrl?: (url: string) => void;
   onCreateLaunchJson?: () => void;
@@ -122,7 +123,7 @@ interface SidebarProps {
   /** NEW: called when the user closes a tab from the "Open Editors" list. */
   onCloseTab?: (fileId: string) => void;
 
-  // ===== NEW: CodeSync Hub content =====
+  // ===== NEW: Developer Hub content =====
   hubContent?: React.ReactNode;
 }
 
@@ -207,6 +208,7 @@ const Sidebar: React.FC<SidebarProps> = ({
 
   // Run & Debug props
   onRunAndDebug,
+  onSelectDebugger,
   onJsDebugTerminal,
   onDebugUrl,
   onCreateLaunchJson,
@@ -247,6 +249,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   const [runSectionOpen, setRunSectionOpen] = useState(true);
   const [breakpointsSectionOpen, setBreakpointsSectionOpen] = useState(true);
   const [debugUrlValue, setDebugUrlValue] = useState("");
+  const [showDebuggerPicker, setShowDebuggerPicker] = useState(false);
 
   const [changesSectionOpen, setChangesSectionOpen] = useState(true);
 
@@ -430,7 +433,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     run: { id: "run", icon: Play, label: "Run and Debug", tooltip: "Run and Debug (Ctrl+Shift+D)" },
     collaboration: { id: "collaboration", icon: Users, label: "Collaboration", tooltip: "Collaboration (Ctrl+Shift+C)" },
     settings: { id: "settings", icon: Settings, label: "Settings", tooltip: "Settings (Ctrl+ ,)" },
-    hub: { id: "hub", icon: Zap, label: "CodeSync Hub", tooltip: "CodeSync Hub" },
+    hub: { id: "hub", icon: Zap, label: "Developer Hub", tooltip: "Developer Hub" },
   };
 
   const mainTabs: TabDef[] = tabOrder.map((id) => allTabDefs[id]).filter(Boolean);
@@ -883,7 +886,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         }}
         className="relative bg-[var(--vsc-sideBar-background)] flex flex-col h-full flex-shrink-0 overflow-hidden"
       >
-        <div className="flex-1 overflow-y-auto">
+<div className="flex-1 overflow-y-auto" key={activeTab}>
           {activeTab === "explorer" && (
             <FileExplorer
               files={fileTree}
@@ -1019,7 +1022,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                 {runSectionOpen && (
                   <div className="px-3 pb-4 space-y-3">
                     <button
-                      onClick={onRunAndDebug}
+                      onClick={() => setShowDebuggerPicker(true)}
                       className="w-full py-2 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors flex items-center justify-center gap-2"
                       title="Run and Debug (Ctrl+Shift+D)"
                     >
@@ -1077,6 +1080,32 @@ const Sidebar: React.FC<SidebarProps> = ({
                   </div>
                 )}
 
+                {showDebuggerPicker && (
+                  <div className="fixed inset-0 z-[100] flex items-start justify-center pt-3 bg-black/20" onMouseDown={() => setShowDebuggerPicker(false)}>
+                    <div className="w-[min(730px,calc(100vw-24px))] rounded border border-[var(--vsc-focus-border)] bg-[var(--vsc-menu-background,#252526)] shadow-2xl p-1" onMouseDown={(event) => event.stopPropagation()}>
+                      <input autoFocus placeholder="Select debugger" className="w-full px-2 py-1.5 mb-1 rounded bg-[var(--vsc-input-background,#3c3c3c)] text-xs outline-none border border-[var(--vsc-focus-border)]" />
+                      {[
+                        ['node', 'Node.js'],
+                        ['vscode-extension', 'VS Code Extension Development'],
+                        ['chrome', 'Web App (Chrome)'],
+                        ['edge', 'Web App (Edge)'],
+                        ['browser', 'Web App (Integrated Browser)'],
+                        ['python', 'Python'],
+                      ].map(([id, label]) => (
+                        <button key={id} className="w-full text-left px-2 py-1.5 text-xs text-[var(--vsc-menu-foreground)] hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => { setShowDebuggerPicker(false); onSelectDebugger?.(id); }}>
+                          {label}
+                        </button>
+                      ))}
+                      <div className="border-t border-[var(--vsc-menu-border)] my-1" />
+                      {['More Node.js options...', 'More Dart & Flutter options...', 'More Python Debugger options...', 'Install an extension for TypeScript JSX...'].map((label) => (
+                        <button key={label} className="w-full text-left px-2 py-1.5 text-xs text-[var(--vsc-menu-foreground)] hover:bg-[var(--vsc-menu-selection-background)]" onClick={() => { setShowDebuggerPicker(false); onSelectDebugger?.(label); }}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="border-t border-[var(--vsc-sideBar-border)]" />
 
                 {/* ===== BREAKPOINTS SECTION - AT THE BOTTOM ===== */}
@@ -1086,8 +1115,8 @@ const Sidebar: React.FC<SidebarProps> = ({
           )}
 
           {/* Collaboration */}
-          {activeTab === "collaboration" && (
-            <div className="flex flex-col" style={panelContainerStyle}>
+{activeTab === "collaboration" && (
+  <div className="flex flex-col" style={panelContainerStyle} key="collaboration-panel">
               <div
                 className="flex items-center justify-between px-4 py-2 flex-shrink-0"
                 style={panelHeaderStyle}
@@ -1264,13 +1293,13 @@ const Sidebar: React.FC<SidebarProps> = ({
 
 {/* ===== CodeSync Hub Sidebar Navigation ===== */}
 {activeTab === "hub" && (
-  <div className="h-full flex flex-col" style={panelContainerStyle}>
+  <div className="h-full flex flex-col" style={panelContainerStyle} key="hub-panel">
     <div
       className="flex items-center justify-between px-4 py-2 flex-shrink-0"
       style={panelHeaderStyle}
     >
       <span className="text-[11px] font-semibold tracking-wide uppercase text-[var(--vsc-descriptionForeground)]/80">
-        ⚡ CodeSync Hub
+        Developer Hub
       </span>
     </div>
     <div className="flex-1 overflow-y-auto">

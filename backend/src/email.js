@@ -26,7 +26,7 @@ export const sendVerificationEmail = async (email, name, token) => {
     const mailOptions = {
       from: process.env.SMTP_FROM || process.env.SMTP_USER,
       to: email,
-      subject: "Verify Your Email - CodeSync IDE",
+      subject: "Verify Your Email - C2X",
 
       html: `
         <!DOCTYPE html>
@@ -53,13 +53,13 @@ export const sendVerificationEmail = async (email, name, token) => {
               "
             >
               <h1 style="color: #4F46E5;">
-                Welcome to CodeSync IDE!
+                Welcome to C2X!
               </h1>
 
               <p>Hello ${name},</p>
 
               <p>
-                Thank you for registering with CodeSync IDE.
+                Thank you for registering with C2X.
                 Please click the button below to verify your
                 email address.
               </p>
@@ -110,7 +110,7 @@ export const sendVerificationEmail = async (email, name, token) => {
                   font-size: 14px;
                 "
               >
-                If you didn't create an account with CodeSync IDE,
+                If you didn't create an account with C2X,
                 please ignore this email.
               </p>
             </div>
@@ -150,7 +150,7 @@ export const sendResetPasswordEmail = async (
     const mailOptions = {
       from: process.env.SMTP_FROM || process.env.SMTP_USER,
       to: email,
-      subject: "Reset Your Password - CodeSync IDE",
+      subject: "Reset Your Password - C2X",
 
       html: `
         <!DOCTYPE html>
@@ -266,7 +266,7 @@ export const sendWelcomeEmail = async (email, name) => {
     const mailOptions = {
       from: process.env.SMTP_FROM || process.env.SMTP_USER,
       to: email,
-      subject: "Welcome to CodeSync IDE 🎉",
+      subject: "Welcome to C2X 🎉",
       html: `
         <!DOCTYPE html>
         <html>
@@ -297,7 +297,7 @@ export const sendWelcomeEmail = async (email, name) => {
 
               <p style="font-size: 16px; line-height: 1.6;">
                 Your email is verified and your account is ready to go.
-                We're excited to have you as part of the CodeSync IDE community!
+                We're excited to have you as part of the C2X community!
               </p>
 
               <p style="font-size: 16px; line-height: 1.6;">
@@ -331,7 +331,7 @@ export const sendWelcomeEmail = async (email, name) => {
                 "
               >
                 Happy coding!<br />
-                <strong style="color: #4F46E5;">The CodeSync IDE Team</strong>
+                <strong style="color: #4F46E5;">The C2X Team</strong>
               </p>
             </div>
           </body>
@@ -363,7 +363,7 @@ export const sendLoginAlertEmail = async (email, name, timestamp) => {
     const mailOptions = {
       from: process.env.SMTP_FROM || process.env.SMTP_USER,
       to: email,
-      subject: "🔐 New Login to Your CodeSync IDE Account",
+      subject: "🔐 New Login to Your C2X Account",
       html: `
         <!DOCTYPE html>
         <html>
@@ -395,7 +395,7 @@ export const sendLoginAlertEmail = async (email, name, timestamp) => {
               <p>Hello ${name},</p>
 
               <p style="font-size: 16px; line-height: 1.6;">
-                We noticed a new login to your CodeSync IDE account.
+                We noticed a new login to your C2X account.
               </p>
 
               <div
@@ -436,7 +436,7 @@ export const sendLoginAlertEmail = async (email, name, timestamp) => {
                 "
               >
                 Stay safe,<br />
-                <strong style="color: #4F46E5;">The CodeSync IDE Team</strong>
+                <strong style="color: #4F46E5;">The C2X Team</strong>
               </p>
             </div>
           </body>

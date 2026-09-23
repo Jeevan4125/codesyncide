@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import BreakpointManager from './BreakpointManager';
 import LanguageModal from './LanguageModal';
+import { useNotificationStore } from '../../store/notificationStore';
+import NotificationDropdown from '../hub/NotificationDropdown';
 
 export interface StatusBarProps {
   branchName?: string;
@@ -370,6 +372,11 @@ const StatusBar: React.FC<StatusBarProps> = ({
   const menuRef = useRef<HTMLDivElement>(null);
   const manager = BreakpointManager.getInstance();
 
+  // ===== NEW: live notification state, shared with NotificationBell.tsx =====
+  const unreadNotificationCount = useNotificationStore((s) => s.getUnreadCount());
+  const [showNotifications, setShowNotifications] = useState(false);
+  const notifRef = useRef<HTMLDivElement>(null);
+
   // ===== LOAD BREAKPOINTS =====
   const loadBreakpoints = useCallback(() => {
     const count = manager.getTotalBreakpointCount();
@@ -436,6 +443,19 @@ const StatusBar: React.FC<StatusBarProps> = ({
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  // ===== NEW: close notification dropdown when clicking outside =====
+  useEffect(() => {
+    const handleClickOutsideNotif = (event: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(event.target as Node)) {
+        setShowNotifications(false);
+      }
+    };
+    if (showNotifications) {
+      document.addEventListener('mousedown', handleClickOutsideNotif);
+      return () => document.removeEventListener('mousedown', handleClickOutsideNotif);
+    }
+  }, [showNotifications]);
 
   // Listen for editor changes (indent + column selection, on mount)
   useEffect(() => {
@@ -1039,12 +1059,33 @@ const StatusBar: React.FC<StatusBarProps> = ({
 
         <StatusBarSeparator />
 
-        <StatusBarButton onClick={onNotificationsClick} title="Notifications" className="relative">
-          <Bell size={12} />
-          {notificationCount > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-red-400 animate-pulse" />
+        <div className="relative h-full" ref={notifRef}>
+          <StatusBarButton
+            onClick={() => {
+              onNotificationsClick?.();
+              setShowNotifications((prev) => !prev);
+            }}
+            title="Notifications"
+            className="relative"
+          >
+            {/* Fixed-size wrapper so the badge appearing/disappearing never
+                changes this button's footprint or shifts neighboring buttons. */}
+            <span className="relative inline-flex items-center justify-center w-3 h-3">
+              <Bell size={12} />
+              <span
+                className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-red-400 transition-opacity duration-150 ${
+                  unreadNotificationCount > 0 ? 'opacity-100 animate-pulse' : 'opacity-0'
+                }`}
+              />
+            </span>
+          </StatusBarButton>
+
+          {showNotifications && (
+            <div className="absolute bottom-full right-0 mb-1 z-50">
+              <NotificationDropdown onClose={() => setShowNotifications(false)} />
+            </div>
           )}
-        </StatusBarButton>
+        </div>
       </div>
 
       <LanguageModal

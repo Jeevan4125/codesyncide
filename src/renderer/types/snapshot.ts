@@ -1,18 +1,4 @@
-// src/renderer/types/snapshot.ts
-
-export type SnapshotStatus = 'ready' | 'creating' | 'restoring' | 'failed';
-
-export interface SnapshotFileChange {
-  path: string;
-  name: string;
-  status: 'added' | 'modified' | 'deleted';
-  size?: number;
-}
-
-export interface SnapshotFileContent {
-  path: string;
-  content: string;
-}
+// src/types/snapshot.ts
 
 export interface CodeSyncSnapshot {
   id: string;
@@ -20,24 +6,51 @@ export interface CodeSyncSnapshot {
   name: string;
   description?: string;
   createdAt: number;
-  parentSnapshotId?: string;
   fileCount: number;
   changedFileCount: number;
   taskIds?: string[];
   tags?: string[];
-  isStarred?: boolean;
-  size?: number;
-  status: SnapshotStatus;
+  isStarred: boolean;
+  status: 'creating' | 'ready' | 'failed' | 'restoring';
+  changes: SnapshotFileChange[];
+  // Additional fields for real snapshots
+  workspacePath?: string;
+  workspaceName?: string;
+  directoryCount?: number;
+  totalSize?: number;  // Add this
   metadata?: {
     branch?: string;
     commitHash?: string;
   };
-  changes?: SnapshotFileChange[];
+}
+
+export interface SnapshotFileChange {
+  path: string;
+  name: string;
+  status: 'added' | 'modified' | 'deleted' | 'unchanged';
+  size?: number;
+}
+
+export interface SnapshotFileContent {
+  path: string;
+  content: string;
+  size: number;
+  sha256: string;
+  type: 'text' | 'binary';
+  isBinary: boolean;
 }
 
 export interface SnapshotCompareResult {
-  snapshotA: CodeSyncSnapshot;
-  snapshotB: CodeSyncSnapshot;
+  snapshotA: {
+    id: string;
+    name: string;
+    createdAt: number;
+  };
+  snapshotB: {
+    id: string;
+    name: string;
+    createdAt: number;
+  };
   changedFiles: SnapshotFileChange[];
   addedFiles: SnapshotFileChange[];
   deletedFiles: SnapshotFileChange[];
@@ -45,18 +58,18 @@ export interface SnapshotCompareResult {
   fileDiffs: Array<{
     path: string;
     name: string;
-    oldContent: string;
-    newContent: string;
-    status: 'added' | 'modified' | 'deleted';
+    oldContent: string | null;
+    newContent: string | null;
+    status: 'added' | 'modified' | 'deleted' | 'unchanged';
   }>;
 }
 
 export interface SnapshotFilter {
   search?: string;
   starred?: boolean;
-  date?: 'today' | 'week' | 'month';
   hasTasks?: boolean;
   tag?: string;
+  date?: 'today' | 'week' | 'month';
 }
 
 export type SnapshotSortField = 'createdAt' | 'name' | 'fileCount' | 'size';

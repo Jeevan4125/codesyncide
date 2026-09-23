@@ -2,6 +2,8 @@
 import app from "./app.js";
 import { initDatabase, closeDatabase } from "./config/database.js";
 import { setupCollaborationSocket } from "./modules/team-collaboration/index.js";
+import { setupAnalyticsSocket } from "./sockets/analyticsSocket.js";
+import { attachAnalyticsSocket } from "./routes/analyticsRoutes.js";
 import { createServer } from "http";
 import { Server } from "socket.io";
 import dotenv from "dotenv";
@@ -42,6 +44,10 @@ const startServer = async () => {
     // Setup collaboration socket handlers
     setupCollaborationSocket(io);
 
+    // Setup analytics socket handlers (progress + real-time updates)
+    const analyticsSocket = setupAnalyticsSocket(io);
+    attachAnalyticsSocket(analyticsSocket);
+
     // Start server
     httpServer.listen(PORT, () => {
       console.log(`🚀 Server running on http://localhost:${PORT}`);
@@ -50,6 +56,7 @@ const startServer = async () => {
       console.log(
         `🤝 Collaboration routes: http://localhost:${PORT}/api/collaboration`,
       );
+      console.log(`📊 Analytics routes: http://localhost:${PORT}/api/analytics`);
       console.log(`🔌 Socket.IO server running on port ${PORT}`);
     });
 

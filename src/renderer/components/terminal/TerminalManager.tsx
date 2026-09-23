@@ -38,23 +38,6 @@ const TerminalManager: React.FC = () => {
     }
   }, [isVisible, terminals.length, addTerminal, workspacePath]);
 
-  // Also create terminal on mount if panel is visible
-  useEffect(() => {
-    if (isVisible && terminals.length === 0) {
-      console.log('[TerminalManager] Initial mount - creating terminal with workspace:', workspacePath);
-      addTerminal(undefined, workspacePath || undefined);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Watch for workspace changes
-  useEffect(() => {
-    if (workspacePath && terminals.length === 0 && isVisible) {
-      console.log('[TerminalManager] Workspace changed, creating terminal with new workspace:', workspacePath);
-      addTerminal(undefined, workspacePath);
-    }
-  }, [workspacePath, terminals.length, addTerminal, isVisible]);
-
   // --- Effects ---
   useEffect(() => {
     const handleClick = () => setContextMenu(null);

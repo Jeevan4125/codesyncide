@@ -43,8 +43,6 @@ interface SnapshotActions {
 
 type SnapshotStore = SnapshotState & SnapshotActions;
 
-const generateId = () => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-
 export const useSnapshotStore = create<SnapshotStore>()(
   persist(
     (set, get) => ({
@@ -148,7 +146,7 @@ export const useSnapshotStore = create<SnapshotStore>()(
               comparison = a.fileCount - b.fileCount;
               break;
             case 'size':
-              comparison = (a.size || 0) - (b.size || 0);
+              comparison = (a.totalSize || 0) - (b.totalSize || 0);
               break;
             default:
               comparison = 0;
@@ -226,7 +224,11 @@ export const useSnapshotStore = create<SnapshotStore>()(
         },
       })),
       partialize: (state) => ({
-        snapshots: state.snapshots,
+        snapshots: state.snapshots.map(s => ({
+          ...s,
+          // Only persist metadata, not file contents
+          // File contents are stored in Electron's userData
+        })),
         projectId: state.projectId,
       }),
     }

@@ -657,7 +657,7 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
           background: "rgba(30, 30, 30, 0.85)",
           backdropFilter: "blur(8px)",
           borderRadius: "12px",
-          margin: "4px",
+          margin: 0,
           border: "1px solid var(--vsc-side-bar-border)",
           boxShadow: "0 4px 24px rgba(0, 0, 0, 0.08), 0 1px 4px rgba(0, 0, 0, 0.04)",
           overflow: "hidden",

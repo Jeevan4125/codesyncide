@@ -6,6 +6,9 @@ import { useWorkspaceStore } from '../../store/workspaceStore';
 import PanelTabs from './PanelTabs';
 import TerminalManager from '../terminal/TerminalManager';
 import TerminalSettings from '../terminal/TerminalSettings';
+import PortsPanel from '../ports/PortsPanel';
+import OutputPanel from '../output/OutputPanel';
+import DebugPanel from '../debug/DebugPanel';
 
 // ===== Extended with endLine/endColumn so the full diagnostic RANGE
 // (not just the start position) is available to consumers of this type.
@@ -191,33 +194,11 @@ const BottomPanel: React.FC<BottomPanelProps> = ({
       case 'problems':
         return renderProblemsContent();
       case 'output':
-        return (
-          <div className={panelBodyClass} style={mutedTextStyle}>
-            <div style={primaryTextStyle}>[build] Building for production...</div>
-            <div style={successTextStyle}>[build] ✓ Compiled successfully</div>
-            <div style={primaryTextStyle}>[build] dist/index.html 0.45 kB</div>
-          </div>
-        );
+        return <OutputPanel />;
       case 'debug':
-        return (
-          <div className={panelBodyClass} style={mutedTextStyle}>
-            <div style={primaryTextStyle}>Debugger attached.</div>
-            <div style={primaryTextStyle}>Breakpoint hit at App.tsx:12</div>
-            <div style={successTextStyle}>[debug] User authenticated: true</div>
-          </div>
-        );
+        return <DebugPanel />;
       case 'ports':
-        return (
-          <div
-            className="h-full flex flex-col items-center justify-center text-[11px] bg-[var(--vsc-panel-background)]"
-            style={mutedTextStyle}
-          >
-            <div style={primaryTextStyle}>No forwarded ports</div>
-            <div className="text-[10px] mt-0.5" style={mutedTextStyle}>
-              Forwarded ports will appear here once a service starts listening.
-            </div>
-          </div>
-        );
+        return <PortsPanel />;
       default:
         return null;
     }
@@ -255,7 +236,7 @@ const BottomPanel: React.FC<BottomPanelProps> = ({
       {!isPanelCollapsed && !isPanelMaximized && (
         <div
           onMouseDown={handleResizeStart}
-          className="absolute -top-1.5 left-0 right-0 h-3 cursor-row-resize z-20 hover:bg-[var(--vsc-focus-border)]/20 transition-colors duration-100"
+          className="absolute top-0 left-0 right-0 h-2 cursor-row-resize z-20 hover:bg-[var(--vsc-focus-border)]/20 transition-colors duration-100"
           style={{
             background: 'transparent',
             display: 'flex',

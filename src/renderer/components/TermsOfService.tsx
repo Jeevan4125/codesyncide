@@ -6,7 +6,7 @@ const TermsOfService: React.FC = () => {
     <LegalPageLayout
       title="Terms of Service"
       subtitle="Last updated: July 2026"
-      intro={`By accessing or using CodeSync IDE ("the App"), you agree to these Terms.`}
+      intro={`By accessing or using C2X ("the App"), you agree to these Terms.`}
     >
       <Section title="1. Use of the App">
         <p>

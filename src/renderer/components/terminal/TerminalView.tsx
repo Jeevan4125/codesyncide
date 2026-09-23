@@ -51,6 +51,13 @@ const TerminalView: React.FC<TerminalViewProps> = ({
     }
   }, [session.id]);
 
+  const handleTerminalOutput = useCallback((terminalId: string, data: string) => {
+    if (terminalId !== session.id) return;
+    if (xtermRef.current && !isDisposed.current) {
+      xtermRef.current.write(data);
+    }
+  }, [session.id]);
+
   const handleTerminalExit = useCallback((terminalId: string, code: number) => {
     if (terminalId !== session.id) return;
     if (xtermRef.current && !isDisposed.current) {
@@ -221,6 +228,7 @@ const TerminalView: React.FC<TerminalViewProps> = ({
 
     // Set up IPC listeners
     const removeDataListener = api.terminal.onData(handleTerminalData);
+    const removeOutputListener = api.terminal.onOutput?.(handleTerminalOutput);
     const removeExitListener = api.terminal.onExit(handleTerminalExit);
     const removeErrorListener = api.terminal.onError(handleTerminalError);
 
@@ -248,7 +256,7 @@ const TerminalView: React.FC<TerminalViewProps> = ({
 
     // Keyboard shortcuts
     term.attachCustomKeyEventHandler((e) => {
-      // Ctrl+C - Copy when text is selected
+      // Ctrl+C: interrupt process when no selection, otherwise copy selected text
       if ((e.ctrlKey || e.metaKey) && e.key === 'c' && !e.shiftKey) {
         const selection = term.getSelection();
         if (selection) {
@@ -258,7 +266,16 @@ const TerminalView: React.FC<TerminalViewProps> = ({
           });
           return false;
         }
-        return true;
+
+        e.preventDefault();
+        if (session.status !== 'exited') {
+          const interrupt = '\x03';
+          term.write(interrupt);
+          api.terminal.write(session.id, interrupt).catch((err: Error) => {
+            console.error(`Failed to send interrupt to terminal ${session.id}:`, err);
+          });
+        }
+        return false;
       }
       
       // Ctrl+F for search
@@ -313,6 +330,11 @@ const TerminalView: React.FC<TerminalViewProps> = ({
         if (!term.getSelection()) {
           e.preventDefault();
           term.clear();
+          if (session.status !== 'exited') {
+            api.terminal.write(session.id, '\x0c').catch((err: Error) => {
+              console.error(`Failed to clear terminal ${session.id}:`, err);
+            });
+          }
           return false;
         }
       }
@@ -332,6 +354,7 @@ const TerminalView: React.FC<TerminalViewProps> = ({
       
       // Clean up listeners
       if (removeDataListener) removeDataListener();
+      if (removeOutputListener) removeOutputListener();
       if (removeExitListener) removeExitListener();
       if (removeErrorListener) removeErrorListener();
 
@@ -347,7 +370,7 @@ const TerminalView: React.FC<TerminalViewProps> = ({
         searchAddonRef.current = null;
       }
     };
-  }, [session.id, session.status, handleTerminalData, handleTerminalExit, handleTerminalError, settings, handleUrlClick, handleUrlHover]);
+  }, [session.id, session.status, handleTerminalData, handleTerminalOutput, handleTerminalExit, handleTerminalError, settings, handleUrlClick, handleUrlHover]);
 
   // Handle terminal status changes
   useEffect(() => {

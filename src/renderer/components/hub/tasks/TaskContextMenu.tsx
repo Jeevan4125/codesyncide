@@ -11,6 +11,7 @@ interface TaskContextMenuProps {
   onOpen: () => void;
   onDelete: () => void;
   onMove: (status: TaskStatus) => void;
+  onPriorityChange: (priority: TaskPriority) => void; // + NEW
 }
 
 const TaskContextMenu: React.FC<TaskContextMenuProps> = ({
@@ -21,6 +22,7 @@ const TaskContextMenu: React.FC<TaskContextMenuProps> = ({
   onOpen,
   onDelete,
   onMove,
+  onPriorityChange,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -32,24 +34,23 @@ const TaskContextMenu: React.FC<TaskContextMenuProps> = ({
     };
 
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
+      if (event.key === 'Escape') onClose();
     };
 
-    document.addEventListener('mousedown', handleClickOutside);
+    // + Use capture phase so we catch events before other handlers
+    document.addEventListener('mousedown', handleClickOutside, true);
     document.addEventListener('keydown', handleEscape);
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('mousedown', handleClickOutside, true);
       document.removeEventListener('keydown', handleEscape);
     };
   }, [onClose]);
 
-  // Adjust position to stay in viewport
+  // + Clamp position accounting for actual menu dimensions
   const menuStyle: React.CSSProperties = {
     position: 'fixed',
-    left: Math.min(x, window.innerWidth - 220),
-    top: Math.min(y, window.innerHeight - 300),
+    left: Math.max(4, Math.min(x, window.innerWidth - 200)),
+    top: Math.max(4, Math.min(y, window.innerHeight - 340)),
     zIndex: 1000,
     minWidth: '180px',
     backgroundColor: 'var(--vsc-sideBar-background)',
@@ -96,20 +97,34 @@ const TaskContextMenu: React.FC<TaskContextMenuProps> = ({
   const availableStatuses: TaskStatus[] = ['todo', 'in-progress', 'done'];
   const availablePriorities: TaskPriority[] = ['critical', 'high', 'medium', 'low'];
 
+  const hoverBg = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.currentTarget.style.backgroundColor = 'var(--vsc-list-hoverBackground, rgba(255,255,255,0.06))';
+  };
+  const leaveBg = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.currentTarget.style.backgroundColor = 'transparent';
+  };
+
   return (
-    <div ref={menuRef} style={menuStyle}>
-      {/* Open */}
-      <button style={menuItemStyle} onClick={() => { onOpen(); onClose(); }}>
+    <div ref={menuRef} style={menuStyle} role="menu">
+      <button
+        style={menuItemStyle}
+        onMouseEnter={hoverBg}
+        onMouseLeave={leaveBg}
+        onClick={() => { onOpen(); onClose(); }}
+      >
         📄 Open
       </button>
 
-      {/* Move to status */}
+      <hr style={{ borderColor: 'var(--vsc-side-bar-border)', margin: '4px 8px' }} />
+
       {availableStatuses.map((status) => {
         if (status === task.status) return null;
         return (
           <button
             key={status}
             style={menuItemStyle}
+            onMouseEnter={hoverBg}
+            onMouseLeave={leaveBg}
             onClick={() => { onMove(status); onClose(); }}
           >
             → {getStatusLabel(status)}
@@ -119,19 +134,15 @@ const TaskContextMenu: React.FC<TaskContextMenuProps> = ({
 
       <hr style={{ borderColor: 'var(--vsc-side-bar-border)', margin: '4px 8px' }} />
 
-      {/* Change Priority */}
       {availablePriorities.map((priority) => {
         if (priority === task.priority) return null;
         return (
           <button
             key={priority}
             style={menuItemStyle}
-            onClick={() => {
-              // Update priority through onMove with a special flag
-              // We'll use onOpen to trigger edit mode
-              onClose();
-              // This will be handled by the parent component
-            }}
+            onMouseEnter={hoverBg}
+            onMouseLeave={leaveBg}
+            onClick={() => { onPriorityChange(priority); onClose(); }} // + FIXED
           >
             {getPriorityLabel(priority)}
           </button>
@@ -140,9 +151,10 @@ const TaskContextMenu: React.FC<TaskContextMenuProps> = ({
 
       <hr style={{ borderColor: 'var(--vsc-side-bar-border)', margin: '4px 8px' }} />
 
-      {/* Delete */}
       <button
         style={{ ...menuItemStyle, color: 'var(--vsc-errorForeground)' }}
+        onMouseEnter={hoverBg}
+        onMouseLeave={leaveBg}
         onClick={() => { onDelete(); onClose(); }}
       >
         🗑 Delete

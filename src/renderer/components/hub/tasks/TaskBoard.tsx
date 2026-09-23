@@ -1,17 +1,28 @@
 // src/renderer/components/hub/tasks/TaskBoard.tsx
 
-import React, { useState, useCallback, useEffect, useMemo } from 'react';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useTaskStore } from '../../../store/taskStore';
 import { taskService } from '../../../services/taskService';
-import { CodeSyncTask, TaskStatus, TaskPriority, TaskFilter, TaskSortField, TaskSortOrder } from '../../../types/task';
+import { taskApi, connectTaskSocket } from '../../../services/taskApi';
+import {
+  CodeSyncTask, TaskStatus, TaskPriority, TaskFilter,
+  TaskSortField, TaskSortOrder
+} from '../../../types/task';
+import { useWorkspaceStore } from '../../../store/workspaceStore';
 import TaskColumn from './TaskColumn';
 import TaskModal from './TaskModal';
 import TaskFilters from './TaskFilters';
 import TaskSearch from './TaskSearch';
-import { Plus, Filter, SortAsc, SortDesc } from 'lucide-react';
+import QuickAddTask from './QuickAddTask';
+import { Plus, Filter, SortAsc, SortDesc, Loader2 } from 'lucide-react';
 
 const TaskBoard: React.FC = () => {
-  const { tasks, getFilteredTasks, getSortedTasks, getPendingTasksCount, getOverdueCount, getHighPriorityCount } = useTaskStore();
+  const {
+    tasks, getFilteredTasks, getSortedTasks, getPendingTasksCount,
+    getOverdueCount, getHighPriorityCount, upsertTask, removeTask,
+  } = useTaskStore();
+  const { workspacePath } = useWorkspaceStore();
+
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingTask, setEditingTask] = useState<CodeSyncTask | null>(null);
   const [filter, setFilter] = useState<TaskFilter>({});
@@ -19,49 +30,175 @@ const TaskBoard: React.FC = () => {
   const [sortOrder, setSortOrder] = useState<TaskSortOrder>('asc');
   const [showFilters, setShowFilters] = useState(false);
 
-  // Get filtered and sorted tasks
+  // + Track in-flight mutations for subtle UI feedback
+  const [savingIds, setSavingIds] = useState<Set<string>>(new Set());
+
+  const markSaving = useCallback((id: string, on: boolean) => {
+    setSavingIds(prev => {
+      const next = new Set(prev);
+      on ? next.add(id) : next.delete(id);
+      return next;
+    });
+  }, []);
+
+  // + Real-time socket subscription with proper reconnect cleanup
+  useEffect(() => {
+    if (!workspacePath) return;
+    let disconnect: (() => void) | undefined;
+    let cancelled = false;
+
+    try {
+      disconnect = connectTaskSocket(workspacePath, {
+        onCreated: (task) => upsertTask(task),
+        onUpdated: (task) => upsertTask(task),
+        onMoved: (task) => upsertTask(task),
+        onDeleted: ({ id }) => removeTask(id),
+      });
+    } catch (err) {
+      console.error('[TaskBoard] Socket connect failed:', err);
+    }
+
+    return () => {
+      cancelled = true;
+      try { disconnect?.(); } catch { /* noop */ }
+    };
+  }, [workspacePath, upsertTask, removeTask]);
+
+  // + Memoize derived lists
   const filteredTasks = useMemo(() => {
     const filtered = getFilteredTasks(filter);
     return getSortedTasks(filtered, sortBy, sortOrder);
   }, [tasks, filter, sortBy, sortOrder, getFilteredTasks, getSortedTasks]);
 
-  // Group by status
-  const todoTasks = filteredTasks.filter(t => t.status === 'todo');
-  const inProgressTasks = filteredTasks.filter(t => t.status === 'in-progress');
-  const doneTasks = filteredTasks.filter(t => t.status === 'done');
+  const { todoTasks, inProgressTasks, doneTasks } = useMemo(() => ({
+    todoTasks: filteredTasks.filter(t => t.status === 'todo'),
+    inProgressTasks: filteredTasks.filter(t => t.status === 'in-progress'),
+    doneTasks: filteredTasks.filter(t => t.status === 'done'),
+  }), [filteredTasks]);
 
   const pendingCount = getPendingTasksCount();
   const overdueCount = getOverdueCount();
   const highPriorityCount = getHighPriorityCount();
 
-  // Unified save handler for both create and update
-  const handleSaveTask = useCallback((id: string | undefined, taskData: Omit<CodeSyncTask, 'id' | 'createdAt' | 'updatedAt'>) => {
-    if (id) {
-      // Update existing task
-      taskService.updateTask(id, taskData);
-      setEditingTask(null);
-    } else {
-      // Create new task
-      taskService.createTask(taskData.title, {
-        description: taskData.description,
-        priority: taskData.priority,
-        status: taskData.status,
-        dueDate: taskData.dueDate,
-        relatedFiles: taskData.relatedFiles,
-        tags: taskData.tags,
-      });
-      setShowCreateModal(false);
+  // ---- Unified save ----------------------------------------------------
+  const handleSaveTask = useCallback(async (
+    id: string | undefined,
+    taskData: Omit<CodeSyncTask, 'id' | 'createdAt' | 'updatedAt'>
+  ) => {
+    const tempId = id || `temp-${Date.now()}`;
+    markSaving(tempId, true);
+
+    try {
+      if (id) {
+        const updated = await taskApi.update(id, taskData);
+        upsertTask(updated);
+        setEditingTask(null);
+      } else {
+        const created = await taskApi.create({
+          ...taskData,
+          workspaceId: workspacePath || undefined,
+        });
+        upsertTask(created);
+        setShowCreateModal(false);
+      }
+    } catch (err) {
+      console.error('[TaskBoard] Save failed, falling back to local:', err);
+      if (id) {
+        taskService.updateTask(id, taskData);
+        setEditingTask(null);
+      } else {
+        taskService.createTask(taskData.title, taskData);
+        setShowCreateModal(false);
+      }
+    } finally {
+      markSaving(tempId, false);
     }
-  }, []);
+  }, [workspacePath, upsertTask, markSaving]);
 
-  const handleDeleteTask = useCallback((id: string) => {
-    taskService.deleteTask(id);
+  // ---- Quick add -------------------------------------------------------
+  const handleQuickAdd = useCallback(async (input: {
+    title: string;
+    priority?: TaskPriority;
+    tags?: string[];
+  }) => {
+    const tempId = `temp-${Date.now()}`;
+    markSaving(tempId, true);
+    try {
+      const created = await taskApi.create({
+        title: input.title,
+        priority: input.priority || 'medium',
+        status: 'todo',
+        tags: input.tags,
+        workspaceId: workspacePath || undefined,
+      });
+      upsertTask(created);
+    } catch (err) {
+      // Fallback locally, but still surface the error to QuickAddTask
+      try {
+        taskService.createTask(input.title, {
+          priority: input.priority,
+          tags: input.tags,
+        });
+      } catch { /* noop */ }
+      throw err;
+    } finally {
+      markSaving(tempId, false);
+    }
+  }, [workspacePath, upsertTask, markSaving]);
+
+  // ---- Delete ----------------------------------------------------------
+  const handleDeleteTask = useCallback(async (id: string) => {
+    const snapshot = tasks.find(t => t.id === id);
+    // Optimistic remove
+    removeTask(id);
     setEditingTask(null);
-  }, []);
 
-  const handleMoveTask = useCallback((id: string, newStatus: TaskStatus) => {
-    taskService.updateTask(id, { status: newStatus });
-  }, []);
+    try {
+      await taskApi.remove(id);
+    } catch (err) {
+      console.error('[TaskBoard] Delete failed, restoring:', err);
+      if (snapshot) upsertTask(snapshot); // rollback
+    }
+  }, [tasks, removeTask, upsertTask]);
+
+  // ---- Move ------------------------------------------------------------
+  const handleMoveTask = useCallback(async (id: string, newStatus: TaskStatus) => {
+    const existing = tasks.find(t => t.id === id);
+    if (!existing || existing.status === newStatus) return;
+
+    markSaving(id, true);
+    // Optimistic
+    upsertTask({ ...existing, status: newStatus });
+
+    try {
+      const updated = await taskApi.move(id, newStatus);
+      upsertTask(updated);
+    } catch (err) {
+      console.error('[TaskBoard] Move failed, reverting:', err);
+      upsertTask(existing);
+    } finally {
+      markSaving(id, false);
+    }
+  }, [tasks, upsertTask, markSaving]);
+
+  // + NEW: Priority change with optimistic update
+  const handlePriorityChange = useCallback(async (id: string, priority: TaskPriority) => {
+    const existing = tasks.find(t => t.id === id);
+    if (!existing || existing.priority === priority) return;
+
+    markSaving(id, true);
+    upsertTask({ ...existing, priority });
+
+    try {
+      const updated = await taskApi.update(id, { priority });
+      upsertTask(updated);
+    } catch (err) {
+      console.error('[TaskBoard] Priority change failed, reverting:', err);
+      upsertTask(existing);
+    } finally {
+      markSaving(id, false);
+    }
+  }, [tasks, upsertTask, markSaving]);
 
   const handleOpenTask = useCallback((task: CodeSyncTask) => {
     setEditingTask(task);
@@ -71,9 +208,7 @@ const TaskBoard: React.FC = () => {
     setFilter(newFilter);
   }, []);
 
-  const handleClearFilters = useCallback(() => {
-    setFilter({});
-  }, []);
+  const handleClearFilters = useCallback(() => setFilter({}), []);
 
   const handleSortChange = useCallback((field: TaskSortField) => {
     if (sortBy === field) {
@@ -84,11 +219,16 @@ const TaskBoard: React.FC = () => {
     }
   }, [sortBy, sortOrder]);
 
-  const activeFilterCount = Object.keys(filter).filter(key => {
-    const value = filter[key as keyof TaskFilter];
-    if (Array.isArray(value)) return value.length > 0;
-    return value !== undefined && value !== '';
-  }).length;
+  const activeFilterCount = useMemo(() =>
+    Object.keys(filter).filter(key => {
+      const value = filter[key as keyof TaskFilter];
+      if (Array.isArray(value)) return value.length > 0;
+      return value !== undefined && value !== '';
+    }).length,
+    [filter]
+  );
+
+  const isSavingAny = savingIds.size > 0;
 
   return (
     <div className="h-full flex flex-col p-4">
@@ -109,6 +249,12 @@ const TaskBoard: React.FC = () => {
           {highPriorityCount > 0 && (
             <span className="text-[10px] px-2 py-0.5 rounded bg-yellow-500/10 text-yellow-500">
               {highPriorityCount} high priority
+            </span>
+          )}
+          {/* + Subtle sync indicator */}
+          {isSavingAny && (
+            <span className="flex items-center gap-1 text-[10px] text-blue-400">
+              <Loader2 size={10} className="animate-spin" /> syncing…
             </span>
           )}
         </div>
@@ -139,7 +285,9 @@ const TaskBoard: React.FC = () => {
           <button
             onClick={() => handleSortChange(sortBy === 'priority' ? 'dueDate' : 'priority')}
             className="p-1.5 rounded transition-colors duration-150 text-secondary hover:bg-btn-hover/30 hover:text-primary"
-            title="Sort tasks"
+            title={`Sort by ${sortBy === 'priority' ? 'due date' : 'priority'} (${
+              sortOrder === 'asc' ? 'ascending' : 'descending'
+            })`}
           >
             {sortOrder === 'asc' ? <SortAsc size={16} /> : <SortDesc size={16} />}
           </button>
@@ -148,6 +296,7 @@ const TaskBoard: React.FC = () => {
             onClick={() => setShowCreateModal(true)}
             className="px-3 py-1.5 rounded text-xs font-medium transition-colors duration-150
                        bg-blue-600 hover:bg-blue-500 text-white flex items-center gap-1"
+            title="Open full task form"
           >
             <Plus size={14} />
             New Task
@@ -155,7 +304,8 @@ const TaskBoard: React.FC = () => {
         </div>
       </div>
 
-      {/* Filters */}
+      <QuickAddTask onAdd={handleQuickAdd} />
+
       {showFilters && (
         <div className="mb-4 flex-shrink-0">
           <TaskFilters
@@ -175,6 +325,7 @@ const TaskBoard: React.FC = () => {
           onMoveTask={handleMoveTask}
           onOpenTask={handleOpenTask}
           onDeleteTask={handleDeleteTask}
+          onPriorityChange={handlePriorityChange}
         />
         <TaskColumn
           title="IN PROGRESS"
@@ -183,6 +334,7 @@ const TaskBoard: React.FC = () => {
           onMoveTask={handleMoveTask}
           onOpenTask={handleOpenTask}
           onDeleteTask={handleDeleteTask}
+          onPriorityChange={handlePriorityChange}
         />
         <TaskColumn
           title="DONE"
@@ -191,10 +343,10 @@ const TaskBoard: React.FC = () => {
           onMoveTask={handleMoveTask}
           onOpenTask={handleOpenTask}
           onDeleteTask={handleDeleteTask}
+          onPriorityChange={handlePriorityChange}
         />
       </div>
 
-      {/* Create/Edit Modal */}
       {(showCreateModal || editingTask) && (
         <TaskModal
           task={editingTask || undefined}

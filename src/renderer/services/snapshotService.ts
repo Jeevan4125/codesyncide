@@ -1,13 +1,13 @@
 // src/renderer/services/snapshotService.ts
 
 import { useSnapshotStore } from '../store/snapshotStore';
-import { useTaskStore } from '../store/taskStore';
-import { CodeSyncSnapshot, SnapshotFileChange, SnapshotCompareResult, SnapshotFileContent } from '../types/snapshot';
+import { CodeSyncSnapshot, SnapshotFileContent, SnapshotCompareResult } from '../types/snapshot';
 import { notificationService } from './notificationService';
 
 class SnapshotService {
   private static instance: SnapshotService;
   private creatingSnapshots: Set<string> = new Set();
+  private restoringSnapshots: Set<string> = new Set();
 
   private constructor() {}
 
@@ -18,7 +18,54 @@ class SnapshotService {
     return SnapshotService.instance;
   }
 
-  // ===== Create Snapshot =====
+  // ============================================================
+  // GET WORKSPACE PATH
+  // ============================================================
+  private async getWorkspacePath(): Promise<string | null> {
+    try {
+      const api = window.electronAPI;
+      if (!api) {
+        console.warn('[Snapshot] Electron API not available');
+        return null;
+      }
+
+      const store = useSnapshotStore.getState();
+      let workspacePath = store.getProjectId();
+
+      if (!workspacePath && api.workspace) {
+        try {
+          const result = await api.workspace.get();
+          if (result?.success && result.path) {
+            workspacePath = result.path;
+            store.setProjectId(workspacePath);
+          }
+        } catch (err) {
+          console.warn('[Snapshot] Failed to get workspace via IPC:', err);
+        }
+      }
+
+      if (!workspacePath) {
+        try {
+          const stored = localStorage.getItem('workspacePath');
+          if (stored) {
+            workspacePath = stored;
+            store.setProjectId(workspacePath);
+          }
+        } catch {
+          // Ignore
+        }
+      }
+
+      return workspacePath;
+    } catch (error) {
+      console.error('[Snapshot] Failed to get workspace path:', error);
+      return null;
+    }
+  }
+
+  // ============================================================
+  // CREATE SNAPSHOT
+  // ============================================================
   async createSnapshot(
     name: string,
     options?: {
@@ -28,83 +75,81 @@ class SnapshotService {
       includeEditorState?: boolean;
     }
   ): Promise<CodeSyncSnapshot> {
-    const store = useSnapshotStore.getState();
-    const projectId = store.getProjectId() || 'default';
+    const workspacePath = await this.getWorkspacePath();
 
+    if (!workspacePath) {
+      const errorMsg = 'No workspace open. Please open a project first.';
+      notificationService.notify(
+        '❌ No Workspace Open',
+        errorMsg,
+        'error',
+        'Snapshots'
+      );
+      throw new Error(errorMsg);
+    }
+
+    const api = window.electronAPI;
+    if (!api || !api.snapshot) {
+      throw new Error('Electron API not available');
+    }
+
+    const store = useSnapshotStore.getState();
+    const projectId = this.getProjectIdFromPath(workspacePath);
     const snapshotId = `${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
+
+    const tempSnapshot: CodeSyncSnapshot = {
+      id: snapshotId,
+      projectId,
+      name,
+      description: options?.description,
+      createdAt: Date.now(),
+      fileCount: 0,
+      changedFileCount: 0,
+      taskIds: options?.taskIds,
+      tags: options?.tags,
+      isStarred: false,
+      status: 'creating',
+      changes: [],
+      workspacePath,
+    };
+
+    store.addSnapshot(tempSnapshot);
 
     try {
       this.creatingSnapshots.add(snapshotId);
 
-      // Get current project files - use workspace store or fallback
-      let files: any[] = [];
-      let changedFiles: any[] = [];
-
-      try {
-        // Try to get files from workspace
-        const api = window.electronAPI;
-        if (api) {
-          // Use existing APIs if available
-          const workspacePath = store.getProjectId();
-          if (workspacePath && api.readTree) {
-            const result = await api.readTree(workspacePath);
-            if (result?.success && result.tree) {
-              // Count files in tree
-              const countFiles = (node: any): number => {
-                let count = 0;
-                if (node.type === 'file') count++;
-                if (node.children) {
-                  node.children.forEach((child: any) => count += countFiles(child));
-                }
-                return count;
-              };
-              files = [{ path: workspacePath, name: 'Project' }];
-              // We don't have actual file list, so use the tree
-            }
-          }
-        }
-      } catch {
-        // Ignore errors - use empty arrays
-      }
-
-      // Create snapshot data
-      const snapshot: CodeSyncSnapshot = {
-        id: snapshotId,
-        projectId,
+      const result = await api.snapshot.create(workspacePath, {
         name,
         description: options?.description,
-        createdAt: Date.now(),
-        fileCount: files.length || 1,
-        changedFileCount: changedFiles.length || 0,
-        taskIds: options?.taskIds,
         tags: options?.tags,
-        isStarred: false,
-        status: 'ready',
-        changes: changedFiles.map((f: any) => ({
-          path: f.path || '',
-          name: f.name || 'file',
-          status: f.status || 'modified',
-          size: f.size,
-        })),
-      };
+        taskIds: options?.taskIds,
+      });
 
-      // Add to store - this will persist via electron-store
-      store.addSnapshot(snapshot);
-
-      // Try to save via IPC if available
-      try {
-        const api = window.electronAPI;
-        if (api && (api as any).createSnapshot) {
-          await (api as any).createSnapshot(projectId, snapshot);
-        }
-      } catch {
-        // IPC not available - store already saved
+      if (!result.success) {
+        throw new Error('Failed to create snapshot');
       }
 
-      // Notification
+      const snapshot = result.snapshot;
+
+      store.updateSnapshot(snapshotId, {
+        fileCount: snapshot.fileCount || 0,
+        changedFileCount: 0,
+        status: 'ready',
+        totalSize: snapshot.totalSize || 0,
+        directoryCount: snapshot.directoryCount || 0,
+        workspacePath: snapshot.workspacePath,
+        workspaceName: snapshot.workspaceName,
+        changes: (snapshot.files || []).map((f: any) => ({
+          path: f.path,
+          name: f.path.split('/').pop() || f.path,
+          status: 'unchanged' as const,
+          size: f.size,
+        })),
+      });
+
       notificationService.notify(
         '📸 Snapshot Created',
-        `"${name}" - ${snapshot.fileCount} files, ${snapshot.changedFileCount} changed`,
+        `"${name}" - ${snapshot.fileCount || 0} files, ${snapshot.directoryCount || 0} folders`,
         'success',
         'Snapshots',
         {
@@ -118,35 +163,55 @@ class SnapshotService {
       return snapshot;
 
     } catch (error) {
-      this.creatingSnapshots.delete(snapshotId);
+      store.updateSnapshot(snapshotId, { status: 'failed' });
+      
       notificationService.notify(
         '❌ Snapshot Creation Failed',
         error instanceof Error ? error.message : 'Unknown error',
         'error',
         'Snapshots'
       );
+
+      this.creatingSnapshots.delete(snapshotId);
       throw error;
     }
   }
 
-  // ===== List Snapshots =====
+  // ============================================================
+  // LIST SNAPSHOTS
+  // ============================================================
   async listSnapshots(projectId?: string): Promise<CodeSyncSnapshot[]> {
     try {
       const store = useSnapshotStore.getState();
-      const id = projectId || store.getProjectId() || 'default';
-
-      // Try to load from IPC if available
-      try {
-        const api = window.electronAPI;
-        if (api && (api as any).listSnapshots) {
-          const result = await (api as any).listSnapshots(id);
-          if (result?.success && result.snapshots) {
-            store.setSnapshots(result.snapshots);
-            return result.snapshots;
-          }
+      
+      let id = projectId;
+      if (!id) {
+        const workspacePath = await this.getWorkspacePath();
+        if (workspacePath) {
+          id = this.getProjectIdFromPath(workspacePath);
+        } else {
+          id = store.getProjectId() || undefined;
         }
-      } catch {
-        // IPC not available - use store
+      }
+
+      if (!id) {
+        return [];
+      }
+
+      const api = window.electronAPI;
+      if (!api || !api.snapshot) {
+        return store.getSnapshots();
+      }
+
+      const result = await api.snapshot.list(id);
+      if (result.success && result.snapshots) {
+        const snapshots = result.snapshots.map((s: CodeSyncSnapshot) => ({
+          ...s,
+          totalSize: s.totalSize || 0,
+          fileCount: s.fileCount || 0,
+        }));
+        store.setSnapshots(snapshots);
+        return snapshots;
       }
 
       return store.getSnapshots();
@@ -156,25 +221,31 @@ class SnapshotService {
     }
   }
 
-  // ===== Get Snapshot =====
+  // ============================================================
+  // GET SNAPSHOT
+  // ============================================================
   async getSnapshot(id: string): Promise<CodeSyncSnapshot | null> {
     try {
-      // Check store first
       const store = useSnapshotStore.getState();
       const snapshot = store.getSnapshot(id);
-      if (snapshot) return snapshot;
+      if (snapshot && snapshot.status === 'ready') {
+        return snapshot;
+      }
 
-      // Try IPC if available
-      try {
-        const api = window.electronAPI;
-        if (api && (api as any).getSnapshot) {
-          const result = await (api as any).getSnapshot(id);
-          if (result?.success && result.snapshot) {
-            return result.snapshot;
-          }
-        }
-      } catch {
-        // IPC not available
+      const api = window.electronAPI;
+      if (!api || !api.snapshot) {
+        return snapshot || null;
+      }
+
+      const result = await api.snapshot.get(id);
+      if (result.success && result.snapshot) {
+        const s = { 
+          ...result.snapshot, 
+          totalSize: result.snapshot.totalSize || 0,
+          fileCount: result.snapshot.fileCount || 0,
+        };
+        store.updateSnapshot(id, s);
+        return s;
       }
 
       return null;
@@ -184,23 +255,21 @@ class SnapshotService {
     }
   }
 
-  // ===== Get Snapshot Files =====
+  // ============================================================
+  // GET SNAPSHOT FILES
+  // ============================================================
   async getSnapshotFiles(snapshotId: string): Promise<SnapshotFileContent[]> {
     try {
-      // Try IPC if available
-      try {
-        const api = window.electronAPI;
-        if (api && (api as any).getSnapshotFiles) {
-          const result = await (api as any).getSnapshotFiles(snapshotId);
-          if (result?.success && result.files) {
-            return result.files;
-          }
-        }
-      } catch {
-        // IPC not available
+      const api = window.electronAPI;
+      if (!api || !api.snapshot) {
+        return [];
       }
 
-      // Return empty array
+      const result = await api.snapshot.getFiles(snapshotId);
+      if (result.success && result.files) {
+        return result.files;
+      }
+
       return [];
     } catch (error) {
       console.error('Failed to get snapshot files:', error);
@@ -208,59 +277,64 @@ class SnapshotService {
     }
   }
 
-  // ===== Compare Snapshots =====
+  // ============================================================
+  // GET SNAPSHOT FILE
+  // ============================================================
+  async getSnapshotFile(snapshotId: string, filePath: string): Promise<SnapshotFileContent | null> {
+    try {
+      const api = window.electronAPI;
+      if (!api || !api.snapshot) {
+        return null;
+      }
+
+      const result = await api.snapshot.getFile(snapshotId, filePath);
+      if (result.success && result.file) {
+        return result.file;
+      }
+
+      return null;
+    } catch (error) {
+      console.error('Failed to get snapshot file:', error);
+      return null;
+    }
+  }
+
+  // ============================================================
+  // COMPARE SNAPSHOTS
+  // ============================================================
   async compareSnapshots(
     snapshotAId: string,
     snapshotBId: string
   ): Promise<SnapshotCompareResult | null> {
     try {
-      // Try IPC if available
-      try {
-        const api = window.electronAPI;
-        if (api && (api as any).compareSnapshots) {
-          const result = await (api as any).compareSnapshots(snapshotAId, snapshotBId);
-          if (result?.success && result.compareResult) {
-            return result.compareResult;
-          }
-        }
-      } catch {
-        // IPC not available
+      const api = window.electronAPI;
+      if (!api || !api.snapshot) {
+        return null;
       }
 
-      // Fallback: create a basic comparison from store data
-      const store = useSnapshotStore.getState();
-      const snapshotA = store.getSnapshot(snapshotAId);
-      const snapshotB = store.getSnapshot(snapshotBId);
+      const result = await api.snapshot.compare(snapshotAId, snapshotBId);
+      if (result.success) {
+        return {
+          snapshotA: result.snapshotA,
+          snapshotB: result.snapshotB,
+          changedFiles: result.changes.filter((c: any) => c.status !== 'unchanged'),
+          addedFiles: result.changes.filter((c: any) => c.status === 'added'),
+          deletedFiles: result.changes.filter((c: any) => c.status === 'deleted'),
+          modifiedFiles: result.changes.filter((c: any) => c.status === 'modified'),
+          fileDiffs: result.changes,
+        };
+      }
 
-      if (!snapshotA || !snapshotB) return null;
-
-      const changes = snapshotA.changes || [];
-      const addedFiles = changes.filter(c => c.status === 'added');
-      const deletedFiles = changes.filter(c => c.status === 'deleted');
-      const modifiedFiles = changes.filter(c => c.status === 'modified');
-
-      return {
-        snapshotA,
-        snapshotB,
-        changedFiles: changes,
-        addedFiles,
-        deletedFiles,
-        modifiedFiles,
-        fileDiffs: changes.map(c => ({
-          path: c.path,
-          name: c.name,
-          oldContent: '',
-          newContent: '',
-          status: c.status,
-        })),
-      };
+      return null;
     } catch (error) {
       console.error('Failed to compare snapshots:', error);
       return null;
     }
   }
 
-  // ===== Restore Snapshot =====
+  // ============================================================
+  // RESTORE SNAPSHOT - WITH FILE EXPLORER REFRESH
+  // ============================================================
   async restoreSnapshot(
     snapshotId: string,
     options?: {
@@ -269,77 +343,100 @@ class SnapshotService {
       createSafetySnapshot?: boolean;
     }
   ): Promise<{ success: boolean; restoredFiles: number; error?: string }> {
-    try {
-      // Try IPC if available
-      try {
-        const api = window.electronAPI;
-        if (api && (api as any).restoreSnapshot) {
-          const result = await (api as any).restoreSnapshot(snapshotId, {
-            files: options?.files,
-            restoreAll: options?.restoreAll,
-            createSafetySnapshot: options?.createSafetySnapshot,
-          });
-          if (result?.success) {
-            const snapshot = useSnapshotStore.getState().getSnapshot(snapshotId);
+    const workspacePath = await this.getWorkspacePath();
 
-            notificationService.notify(
-              '⏪ Snapshot Restored',
-              `"${snapshot?.name || 'Unknown'}" - ${result.restoredFiles || 0} files restored`,
-              'success',
-              'Snapshots',
-              {
-                label: 'View Changes',
-                type: 'NAVIGATE',
-                payload: { target: 'snapshots' },
-              }
-            );
-
-            this.refreshEditor();
-            return {
-              success: true,
-              restoredFiles: result.restoredFiles || 0,
-            };
-          }
-          if (result?.error) {
-            return {
-              success: false,
-              restoredFiles: 0,
-              error: result.error,
-            };
-          }
-        }
-      } catch {
-        // IPC not available
-      }
-
-      // Fallback: simulate restore from store data
-      const snapshot = useSnapshotStore.getState().getSnapshot(snapshotId);
-      if (snapshot && options?.restoreAll) {
-        notificationService.notify(
-          '⏪ Snapshot Restored (Local)',
-          `"${snapshot.name}" - ${snapshot.fileCount} files`,
-          'info',
-          'Snapshots'
-        );
-        this.refreshEditor();
-        return {
-          success: true,
-          restoredFiles: snapshot.fileCount,
-        };
-      }
-
+    if (!workspacePath) {
       return {
         success: false,
         restoredFiles: 0,
-        error: 'Unable to restore snapshot',
+        error: 'No workspace open',
       };
+    }
+
+    const store = useSnapshotStore.getState();
+    const snapshot = store.getSnapshot(snapshotId);
+    if (!snapshot) {
+      return {
+        success: false,
+        restoredFiles: 0,
+        error: 'Snapshot not found',
+      };
+    }
+
+    if (this.restoringSnapshots.has(snapshotId)) {
+      return {
+        success: false,
+        restoredFiles: 0,
+        error: 'Snapshot is already being restored',
+      };
+    }
+
+    try {
+      this.restoringSnapshots.add(snapshotId);
+      store.updateSnapshot(snapshotId, { status: 'restoring' });
+
+      const api = window.electronAPI;
+      if (!api || !api.snapshot) {
+        throw new Error('Electron API not available');
+      }
+
+      const result = await api.snapshot.restore(
+        snapshotId,
+        workspacePath,
+        {
+          createSafetySnapshot: options?.createSafetySnapshot !== false,
+          files: options?.files,
+        }
+      );
+
+      if (!result.success) {
+        throw new Error('Restore failed');
+      }
+
+      store.updateSnapshot(snapshotId, { status: 'ready' });
+
+      // ===== REFRESH EVERYTHING AFTER RESTORE =====
+      this.refreshWorkspace();
+
+      notificationService.notify(
+        '⏪ Snapshot Restored',
+        `"${snapshot.name}" - ${result.restoredCount || 0} files restored`,
+        'success',
+        'Snapshots',
+        {
+          label: 'View Changes',
+          type: 'NAVIGATE',
+          payload: { target: 'snapshots' },
+        }
+      );
+
+      // Show a second notification to refresh explorer
+      setTimeout(() => {
+        notificationService.notify(
+          '🔄 File Explorer Refreshed',
+          'Please check the file explorer for restored files',
+          'info',
+          'Snapshots'
+        );
+      }, 1000);
+
+      this.restoringSnapshots.delete(snapshotId);
+      return {
+        success: true,
+        restoredFiles: result.restoredCount || 0,
+      };
+
     } catch (error) {
+      store.updateSnapshot(snapshotId, { status: 'ready' });
+
       notificationService.notify(
         '❌ Snapshot Restore Failed',
         error instanceof Error ? error.message : 'Unknown error',
         'error',
         'Snapshots'
       );
+
+      this.restoringSnapshots.delete(snapshotId);
       return {
         success: false,
         restoredFiles: 0,
@@ -348,41 +445,55 @@ class SnapshotService {
     }
   }
 
-  // ===== Delete Snapshot =====
+  // ============================================================
+  // REFRESH WORKSPACE - NEW METHOD
+  // ============================================================
+  private refreshWorkspace() {
+    try {
+      // Dispatch multiple events to ensure all UI components refresh
+      console.log('[Snapshot] Refreshing workspace after restore...');
+      
+      // 1. Refresh the file explorer
+      window.dispatchEvent(new CustomEvent('refreshWorkspace'));
+      window.dispatchEvent(new CustomEvent('refreshExplorer'));
+      
+      // 2. Refresh the editor
+      window.dispatchEvent(new CustomEvent('refreshEditor'));
+      
+      // 3. Refresh the snapshot list
+      window.dispatchEvent(new CustomEvent('refreshSnapshots'));
+      
+      // 4. Force store update
+      const store = useSnapshotStore.getState();
+      store.setSnapshots(store.getSnapshots());
+      
+      console.log('[Snapshot] Refresh events dispatched');
+    } catch (error) {
+      console.error('[Snapshot] Failed to refresh workspace:', error);
+    }
+  }
+
+  // ============================================================
+  // DELETE SNAPSHOT
+  // ============================================================
   async deleteSnapshot(id: string): Promise<boolean> {
     try {
-      // Try IPC if available
-      try {
-        const api = window.electronAPI;
-        if (api && (api as any).deleteSnapshot) {
-          const result = await (api as any).deleteSnapshot(id);
-          if (result?.success) {
-            const store = useSnapshotStore.getState();
-            const snapshot = store.getSnapshot(id);
-            store.deleteSnapshot(id);
-
-            notificationService.notify(
-              '🗑 Snapshot Deleted',
-              `"${snapshot?.name || 'Unknown'}" was removed`,
-              'info',
-              'Snapshots'
-            );
-            return true;
-          }
-        }
-      } catch {
-        // IPC not available
+      const api = window.electronAPI;
+      if (!api || !api.snapshot) {
+        const store = useSnapshotStore.getState();
+        store.deleteSnapshot(id);
+        return true;
       }
 
-      // Fallback: delete from store only
-      const store = useSnapshotStore.getState();
-      const snapshot = store.getSnapshot(id);
-      store.deleteSnapshot(id);
+      const result = await api.snapshot.delete(id);
+      if (result.success) {
+        const store = useSnapshotStore.getState();
+        const snapshot = store.getSnapshot(id);
+        store.deleteSnapshot(id);
 
-      if (snapshot) {
         notificationService.notify(
           '🗑 Snapshot Deleted',
-          `"${snapshot.name}" was removed`,
+          `"${snapshot?.name || 'Unknown'}" was removed`,
           'info',
           'Snapshots'
         );
@@ -396,52 +507,48 @@ class SnapshotService {
     }
   }
 
-  // ===== Rename Snapshot =====
+  // ============================================================
+  // RENAME SNAPSHOT
+  // ============================================================
   async renameSnapshot(id: string, newName: string): Promise<boolean> {
     try {
-      // Try IPC if available
-      try {
-        const api = window.electronAPI;
-        if (api && (api as any).renameSnapshot) {
-          const result = await (api as any).renameSnapshot(id, newName);
-          if (result?.success) {
-            useSnapshotStore.getState().renameSnapshot(id, newName);
-            return true;
-          }
-        }
-      } catch {
-        // IPC not available
+      const api = window.electronAPI;
+      if (!api || !api.snapshot) {
+        useSnapshotStore.getState().renameSnapshot(id, newName);
+        return true;
       }
 
-      // Fallback: rename in store only
-      useSnapshotStore.getState().renameSnapshot(id, newName);
-      return true;
+      const result = await api.snapshot.rename(id, newName);
+      if (result.success) {
+        useSnapshotStore.getState().renameSnapshot(id, newName);
+        return true;
+      }
+
+      return false;
     } catch (error) {
       console.error('Failed to rename snapshot:', error);
       return false;
     }
   }
 
-  // ===== Star/Unstar Snapshot =====
+  // ============================================================
+  // STAR / UNSTAR
+  // ============================================================
   async starSnapshot(id: string): Promise<boolean> {
     try {
-      // Try IPC if available
-      try {
-        const api = window.electronAPI;
-        if (api && (api as any).starSnapshot) {
-          const result = await (api as any).starSnapshot(id);
-          if (result?.success) {
-            useSnapshotStore.getState().starSnapshot(id);
-            return true;
-          }
-        }
-      } catch {
-        // IPC not available
+      const api = window.electronAPI;
+      if (!api || !api.snapshot) {
+        useSnapshotStore.getState().starSnapshot(id);
+        return true;
       }
 
-      // Fallback: star in store only
-      useSnapshotStore.getState().starSnapshot(id);
-      return true;
+      const result = await api.snapshot.star(id);
+      if (result.success) {
+        useSnapshotStore.getState().starSnapshot(id);
+        return true;
+      }
+
+      return false;
     } catch (error) {
       console.error('Failed to star snapshot:', error);
       return false;
@@ -450,66 +557,42 @@ class SnapshotService {
 
   async unstarSnapshot(id: string): Promise<boolean> {
     try {
-      // Try IPC if available
-      try {
-        const api = window.electronAPI;
-        if (api && (api as any).unstarSnapshot) {
-          const result = await (api as any).unstarSnapshot(id);
-          if (result?.success) {
-            useSnapshotStore.getState().unstarSnapshot(id);
-            return true;
-          }
-        }
-      } catch {
-        // IPC not available
+      const api = window.electronAPI;
+      if (!api || !api.snapshot) {
+        useSnapshotStore.getState().unstarSnapshot(id);
+        return true;
       }
 
-      // Fallback: unstar in store only
-      useSnapshotStore.getState().unstarSnapshot(id);
-      return true;
+      const result = await api.snapshot.unstar(id);
+      if (result.success) {
+        useSnapshotStore.getState().unstarSnapshot(id);
+        return true;
+      }
+
+      return false;
     } catch (error) {
       console.error('Failed to unstar snapshot:', error);
       return false;
     }
   }
 
-  // ===== Helpers =====
-  private async hasUnsavedChanges(): Promise<boolean> {
-    try {
-      // Try IPC if available
-      try {
-        const api = window.electronAPI;
-        if (api && (api as any).hasUnsavedChanges) {
-          const result = await (api as any).hasUnsavedChanges();
-          return result?.hasChanges || false;
-        }
-      } catch {
-        // IPC not available
-      }
-
-      // Default to false when we can't determine
-      return false;
-    } catch {
-      return false;
-    }
+  // ============================================================
+  // HELPERS
+  // ============================================================
+  private getProjectIdFromPath(workspacePath: string): string {
+    const sanitized = workspacePath
+      .replace(/[/\\:]/g, '_')
+      .replace(/__+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    return `project_${sanitized}`;
   }
 
-  private refreshEditor() {
-    try {
-      window.dispatchEvent(new CustomEvent('refreshWorkspace'));
-      window.dispatchEvent(new CustomEvent('refreshEditor'));
-    } catch {
-      // Ignore
-    }
-  }
-
-  // ===== Get Suggested Names =====
   getSuggestedNames(currentProject?: string): string[] {
     const now = new Date();
     const dateStr = now.toLocaleDateString();
     const timeStr = now.toLocaleTimeString();
 
-    const suggestions = [
+    return [
       `Before ${currentProject || 'Project'} Changes`,
       `${currentProject || 'Project'} - Working Version`,
       `Stable Version - ${dateStr}`,
@@ -518,11 +601,8 @@ class SnapshotService {
       'Working State',
       'Clean Version',
     ];
-
-    return suggestions;
   }
 
-  // ===== Get Snapshot Tags =====
   getAvailableTags(): string[] {
     const snapshots = useSnapshotStore.getState().getSnapshots();
     const tagSet = new Set<string>();
@@ -534,7 +614,6 @@ class SnapshotService {
     return Array.from(tagSet);
   }
 
-  // ===== Get Current Project =====
   getCurrentProject(): string {
     const store = useSnapshotStore.getState();
     const projectId = store.getProjectId();
