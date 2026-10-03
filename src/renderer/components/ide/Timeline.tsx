@@ -121,8 +121,8 @@ const Timeline: React.FC<TimelineProps> = ({
   const editorRef = useRef<monacoEditor.editor.IStandaloneCodeEditor | null>(null);
   const entriesByFileRef = useRef<Map<string, FileHistoryEntry[]>>(new Map());
   const lastContentRef = useRef<Map<string, string>>(new Map());
+  const lastSavedContentRef = useRef<Map<string, string>>(new Map());
   const disposablesRef = useRef<monacoEditor.IDisposable[]>([]);
-  const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     editorRef.current = editor || null;
@@ -135,17 +135,13 @@ const Timeline: React.FC<TimelineProps> = ({
 
   const pushEntry = useCallback(
     (filePath: string, type: TimelineEntryType, newContent: string, previousContent?: string) => {
-      // Get the previous content - either passed in or from our cache
-      const prev = previousContent ?? lastContentRef.current.get(filePath) ?? newContent;
-      
-      // Skip no-op saves (content hasn't changed)
-      if (prev === newContent && type === "save") return;
+      const prev = previousContent ?? (type === "save"
+        ? lastSavedContentRef.current.get(filePath) ?? ""
+        : lastContentRef.current.get(filePath) ?? newContent);
 
-      // Check if we already have an identical entry to avoid duplicates
       const existing = entriesByFileRef.current.get(filePath) ?? [];
-      if (existing.length > 0) {
+      if (type !== "save" && existing.length > 0) {
         const latest = existing[0];
-        // Skip if the latest entry is the same type and has the same snapshot
         if (latest.snapshot === newContent && latest.type === type) {
           return;
         }
@@ -163,6 +159,9 @@ const Timeline: React.FC<TimelineProps> = ({
       const list = [entry, ...existing].slice(0, maxEntries);
       entriesByFileRef.current.set(filePath, list);
       lastContentRef.current.set(filePath, newContent);
+      if (type === "save") {
+        lastSavedContentRef.current.set(filePath, newContent);
+      }
 
       // Update UI if this is the active file
       if (activeFile?.path === filePath) {
@@ -191,7 +190,11 @@ const Timeline: React.FC<TimelineProps> = ({
     }
     const fileEntries = entriesByFileRef.current.get(activeFile.path) ?? [];
     setEntries([...fileEntries]);
-    lastContentRef.current.set(activeFile.path, currentContent());
+    const content = currentContent();
+    lastContentRef.current.set(activeFile.path, content);
+    if (!lastSavedContentRef.current.has(activeFile.path)) {
+      lastSavedContentRef.current.set(activeFile.path, content);
+    }
     console.log(`[Timeline] Loaded ${fileEntries.length} entries for ${activeFile.path}`);
   }, [activeFile, currentContent]);
 
@@ -233,76 +236,8 @@ const Timeline: React.FC<TimelineProps> = ({
     });
     disposablesRef.current.push(changeDisposable);
 
-    // ===== LISTENER 2: Keyboard shortcut for Ctrl/Cmd+S =====
-    const keyListener = (ev: KeyboardEvent) => {
-      // Check for Ctrl+S or Cmd+S
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
-        ev.preventDefault(); // Prevent browser save dialog
-        
-        // Debounce saves to avoid multiple rapid entries
-        if (saveTimeoutRef.current) {
-          clearTimeout(saveTimeoutRef.current);
-        }
-        
-        saveTimeoutRef.current = setTimeout(() => {
-          const content = currentContent();
-          if (content) {
-            console.log(`[Timeline] Manual save recorded for ${activeFile.path}`);
-            pushEntry(activeFile.path, "save", content);
-          }
-          saveTimeoutRef.current = null;
-        }, 100);
-      }
-    };
-
-    const domNode = ed.getDomNode();
-    if (domNode) {
-      domNode.addEventListener("keydown", keyListener);
-    }
-
-    // ===== LISTENER 3: Command palette save command (if available) =====
-    // Some editors trigger save via commands, listen for that too
-    const commandListener = (commandId: string) => {
-      if (commandId === 'editor.action.save') {
-        setTimeout(() => {
-          const content = currentContent();
-          if (content) {
-            console.log(`[Timeline] Command save recorded for ${activeFile.path}`);
-            pushEntry(activeFile.path, "save", content);
-          }
-        }, 50);
-      }
-    };
-
-    // Try to register command listener if editor supports it
-    try {
-      const commandDisposable = ed.onDidAttemptReadOnlyEdit?.((e: any) => {
-        // This is a fallback for command-based saves
-        if (e?.commandId === 'editor.action.save') {
-          setTimeout(() => {
-            const content = currentContent();
-            if (content) {
-              pushEntry(activeFile.path, "save", content);
-            }
-          }, 50);
-        }
-      });
-      if (commandDisposable) {
-        disposablesRef.current.push(commandDisposable);
-      }
-    } catch (e) {
-      // Ignore if not supported
-    }
-
     // ===== CLEANUP =====
     return () => {
-      if (domNode) {
-        domNode.removeEventListener("keydown", keyListener);
-      }
-      if (saveTimeoutRef.current) {
-        clearTimeout(saveTimeoutRef.current);
-        saveTimeoutRef.current = null;
-      }
       disposablesRef.current.forEach((d) => d.dispose());
       disposablesRef.current = [];
     };
@@ -313,6 +248,7 @@ const Timeline: React.FC<TimelineProps> = ({
     if (!activeFile) return;
     entriesByFileRef.current.delete(activeFile.path);
     lastContentRef.current.delete(activeFile.path);
+    lastSavedContentRef.current.delete(activeFile.path);
     setEntries([]);
     console.log(`[Timeline] Cleared history for ${activeFile.path}`);
   }, [activeFile]);

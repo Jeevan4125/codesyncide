@@ -23,6 +23,7 @@ import {
   isPrettierConfigFile,
 } from '../../modules/prettier-formatter';
 import { loadPrettierConfigForFile } from '../../modules/prettier-formatter/services/configLoader';
+import { SettingsStore } from '../../modules/settings';
 import {
   getParserDescriptor,
   resolveSupportedLanguage,
@@ -261,6 +262,13 @@ const IDEWorkspace: React.FC = () => {
   const editorRef = useRef<any>(null);
   const monacoRef = useRef<any>(null);
   const imageDataCache = useRef<Map<string, string>>(new Map());
+  const timelineSaveRecorderRef = useRef<((filePath: string, newContent: string) => void) | null>(null);
+  const registerTimelineSaveRecorder = useCallback(
+    (recordSave: (filePath: string, newContent: string) => void) => {
+      timelineSaveRecorderRef.current = recordSave;
+    },
+    []
+  );
   
   // ===== STATE FOR EDITOR INSTANCE TO TRIGGER RE-RENDERS =====
   const [activeEditorState, setActiveEditorState] = useState<any>(null);
@@ -2404,6 +2412,7 @@ const handleCloseFolder = useCallback(async () => {
         if (!savePath) return;
         const writeResult = await api.writeFile(savePath, file.content);
         if (writeResult.success) {
+          timelineSaveRecorderRef.current?.(savePath, file.content);
           const newName = savePath.split(/[/\\]/).pop() ?? file.name;
           setOpenFiles((prev) =>
             prev.map((f) =>
@@ -2438,7 +2447,10 @@ const handleCloseFolder = useCallback(async () => {
       }
 
       let contentToSave = file.content;
-      if (isFormattableFile(file.language, file.name)) {
+      if (
+        Boolean(SettingsStore.get('editor.formatOnSave')) &&
+        isFormattableFile(file.language, file.name)
+      ) {
         try {
           const language = resolveSupportedLanguage(file.language, file.name);
           const descriptor = getParserDescriptor(language);
@@ -2462,6 +2474,7 @@ const handleCloseFolder = useCallback(async () => {
 
       const result = await api.writeFile(file.path, contentToSave);
       if (result.success) {
+        timelineSaveRecorderRef.current?.(file.path, contentToSave);
         setOpenFiles((prev) =>
           prev.map((f) => (f.id === id ? { ...f, content: contentToSave, isDirty: false } : f))
         );
@@ -4413,6 +4426,7 @@ const handleFindFileReferences = useCallback((path: string) => {
           activeMonaco={getMonacoInstance()}
           onOpenDiff={handleOpenDiff}
           onOpenFile={handleOpenFileByPath}
+          registerSaveRecorder={registerTimelineSaveRecorder}
           unsavedFileIds={dirtyFileIds}
           openTabs={openFiles.map((f) => ({ id: f.id, name: f.name, path: f.path }))}
           onCloseTab={closeTab}

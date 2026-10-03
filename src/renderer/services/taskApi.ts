@@ -5,8 +5,8 @@
 import { io, Socket } from 'socket.io-client';
 import { CodeSyncTask, TaskStatus, TaskPriority, TaskFileReference } from '../types/task';
 
-const API_BASE = process.env.CODESYNC_API_BASE || 'http://localhost:3001/api';
-const SOCKET_URL = process.env.CODESYNC_SOCKET_URL || 'http://localhost:3001';
+const API_BASE = process.env.CODESYNC_API_BASE || 'http://localhost:5000/api';
+const SOCKET_URL = process.env.CODESYNC_SOCKET_URL || 'http://localhost:5000';
 
 let socket: Socket | null = null;
 

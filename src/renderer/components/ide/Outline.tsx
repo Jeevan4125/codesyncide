@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as monacoEditor from "monaco-editor";
+import * as monacoEditorRuntime from "monaco-editor";
 import { ChevronDown, ChevronRight, ListTree, Search, RefreshCw } from "lucide-react";
 
 export interface ActiveFileInfo {
@@ -94,38 +95,19 @@ async function getTsSymbols(
       return [];
     }
 
-    if (!monacoNs?.languages?.typescript) {
+    const typescript =
+      monacoNs?.languages?.typescript ??
+      (window as any).monaco?.languages?.typescript ??
+      monacoEditorRuntime.languages.typescript;
+
+    if (!typescript) {
       console.warn("Outline: TypeScript language support not available");
       return regexParseSymbols(isTypeScript ? "typescript" : "javascript", model.getValue());
     }
 
-    let getWorker: any = null;
-    
-    try {
-      getWorker = isTypeScript
-        ? (monacoNs.languages.typescript as any).getTypeScriptWorker
-        : (monacoNs.languages.typescript as any).getJavaScriptWorker;
-      
-      if (!getWorker || typeof getWorker !== 'function') {
-        const monaco = (window as any).monaco;
-        if (monaco?.languages?.typescript) {
-          getWorker = isTypeScript
-            ? monaco.languages.typescript.getTypeScriptWorker
-            : monaco.languages.typescript.getJavaScriptWorker;
-        }
-      }
-      
-      if (!getWorker || typeof getWorker !== 'function') {
-        const mainMonaco = (window as any).monaco;
-        if (mainMonaco?.languages?.typescript?.getTypeScriptWorker) {
-          getWorker = isTypeScript
-            ? mainMonaco.languages.typescript.getTypeScriptWorker
-            : mainMonaco.languages.typescript.getJavaScriptWorker;
-        }
-      }
-    } catch (e) {
-      console.warn("Outline: Failed to get worker factory:", e);
-    }
+    const getWorker = isTypeScript
+      ? (typescript as any).getTypeScriptWorker
+      : (typescript as any).getJavaScriptWorker;
     
     if (typeof getWorker !== 'function') {
       console.warn("Outline: TS/JS worker not available, using regex fallback");

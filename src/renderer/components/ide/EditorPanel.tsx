@@ -962,7 +962,7 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
               startLine = Math.max(1, Math.min(startLine, lineCount - totalLinesToShow));
               let endLine = Math.min(lineCount, startLine + totalLinesToShow);
 
-              const lines = [];
+              const lines: NonNullable<typeof minimapHoverData>['lines'] = [];
               for (let i = startLine; i <= endLine; i++) {
                 lines.push({ lineNum: i, text: model.getLineContent(i), isTarget: i === targetLine });
               }

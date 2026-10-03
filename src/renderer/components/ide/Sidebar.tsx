@@ -886,8 +886,8 @@ const Sidebar: React.FC<SidebarProps> = ({
         }}
         className="relative bg-[var(--vsc-sideBar-background)] flex flex-col h-full flex-shrink-0 overflow-hidden"
       >
-<div className="flex-1 overflow-y-auto" key={activeTab}>
-          {activeTab === "explorer" && (
+<div className="flex-1 overflow-y-auto">
+          <div className={activeTab === "explorer" ? "h-full" : "hidden"}>
             <FileExplorer
               files={fileTree}
               onFileSelect={handleFileSelect}
@@ -929,7 +929,7 @@ const Sidebar: React.FC<SidebarProps> = ({
               openTabs={openTabs}
               onCloseTab={onCloseTab}
             />
-          )}
+          </div>
 
           {activeTab === "search" && (
             <SearchPanel
