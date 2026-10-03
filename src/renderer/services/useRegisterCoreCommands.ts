@@ -14,6 +14,7 @@ import {
 import { CommandRegistry } from "./CommandRegistry";
 import { openEditor } from "../components/ide/EditorManager/EditorTabManager";
 import { ThemePickerController } from "../modules/theme-manager";
+import { SettingsStore } from "../modules/settings";
 
 interface CoreCommandCallbacks {
   toggleSidebar: () => void;
@@ -162,6 +163,31 @@ export function useRegisterCoreCommands({
         shortcut: "Ctrl+`",
         keybinding: "ctrl+`",
         run: () => toggleTerminal(),
+      },
+      {
+        id: "workbench.action.toggleMinimap",
+        title: "View: Toggle Minimap",
+        category: "View",
+        run: () => {
+          const current = Boolean(SettingsStore.get("editor.minimap.enabled"));
+          SettingsStore.set("editor.minimap.enabled", !current);
+        },
+      },
+      {
+        id: "workbench.action.hideMinimap",
+        title: "View: Hide Minimap",
+        category: "View",
+        run: () => {
+          SettingsStore.set("editor.minimap.enabled", false);
+        },
+      },
+      {
+        id: "workbench.action.showMinimap",
+        title: "View: Show Minimap",
+        category: "View",
+        run: () => {
+          SettingsStore.set("editor.minimap.enabled", true);
+        },
       },
     ]);
 

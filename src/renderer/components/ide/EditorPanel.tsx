@@ -20,6 +20,7 @@ import Breadcrumbs from './Breadcrumbs';
 import { BreadcrumbItem as BreadcrumbItemType } from '../../modules/breadcrumb/types';
 import { getMonacoTheme } from '../../monacoSetup';
 import SearchEditor from './SearchEditor';
+import { SettingsStore } from '../../modules/settings';
 import { SettingsEditor } from '../../modules/settings';
 import { ProfilesEditor } from '../../modules/profiles';
 import { KeyboardShortcutsEditor } from '../../modules/keyboard-shortcuts';
@@ -567,6 +568,14 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
       index: number;
     } | null>(null);
     const [editorContextMenu, setEditorContextMenu] = useState<{ x: number; y: number } | null>(null);
+    const [minimapHoverData, setMinimapHoverData] = useState<{
+      visible: boolean;
+      top: number;
+      arrowTop: number;
+      startLine: number;
+      endLine: number;
+      lines: { lineNum: number; text: string; isTarget: boolean }[];
+    } | null>(null);
     const [pendingCloseFile, setPendingCloseFile] = useState<OpenFile | null>(null);
     const [pinnedIds, setPinnedIds] = useState<Set<string>>(new Set());
 
@@ -915,6 +924,116 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
           (container as any)._editor = editor;
           (window as any).__activeEditor = editor;
           console.log('✅ Editor exposed to DOM for GoToLine');
+
+          let hoverTimer: NodeJS.Timeout | null = null;
+          let isHoveringMinimap = false;
+
+          const handleMinimapMouseMove = (e: MouseEvent) => {
+            const minimapEl = container.querySelector('.minimap') as HTMLElement;
+            if (!minimapEl) return;
+            const rect = minimapEl.getBoundingClientRect();
+            const mouseY = e.clientY;
+
+            const isInMinimap = mouseY >= rect.top && mouseY <= rect.bottom && e.clientX >= rect.left - 90 && e.clientX <= rect.right + 10;
+
+            if (isInMinimap) {
+              const model = editor.getModel();
+              if (!model) return;
+              const lineCount = model.getLineCount();
+              const ratio = (mouseY - rect.top) / rect.height;
+              const targetLine = Math.max(1, Math.min(lineCount, Math.round(ratio * lineCount)));
+
+              const containerHeight = container.clientHeight || 800;
+              const popupHeight = 240;
+              const arrowOffset = 24;
+
+              const rawTop = mouseY - rect.top - arrowOffset;
+              const maxTop = containerHeight - popupHeight - 60;
+              const newTop = Math.max(10, Math.min(maxTop, rawTop));
+
+              const arrowTop = Math.max(16, Math.min(popupHeight - 24, (mouseY - rect.top) - newTop));
+
+              const paddingTop = 16;
+              const lineHeight = 26;
+              const estimatedIndex = Math.max(0, Math.min(10, Math.round((arrowTop - paddingTop) / lineHeight)));
+
+              const totalLinesToShow = 10;
+              let startLine = targetLine - estimatedIndex;
+              startLine = Math.max(1, Math.min(startLine, lineCount - totalLinesToShow));
+              let endLine = Math.min(lineCount, startLine + totalLinesToShow);
+
+              const lines = [];
+              for (let i = startLine; i <= endLine; i++) {
+                lines.push({ lineNum: i, text: model.getLineContent(i), isTarget: i === targetLine });
+              }
+
+              if (!isHoveringMinimap) {
+                isHoveringMinimap = true;
+                if (hoverTimer) clearTimeout(hoverTimer);
+                hoverTimer = setTimeout(() => {
+                  setMinimapHoverData({
+                    visible: true,
+                    top: newTop,
+                    arrowTop,
+                    startLine,
+                    endLine,
+                    lines,
+                  });
+                }, 2000); // 2 seconds hover delay
+              } else {
+                setMinimapHoverData(prev => prev?.visible ? {
+                  visible: true,
+                  top: newTop,
+                  arrowTop,
+                  startLine,
+                  endLine,
+                  lines,
+                } : prev);
+              }
+            } else {
+              isHoveringMinimap = false;
+              if (hoverTimer) {
+                clearTimeout(hoverTimer);
+                hoverTimer = null;
+              }
+              setMinimapHoverData(null);
+            }
+          };
+
+          const handleMinimapMouseLeave = () => {
+            isHoveringMinimap = false;
+            if (hoverTimer) {
+              clearTimeout(hoverTimer);
+              hoverTimer = null;
+            }
+            setMinimapHoverData(null);
+          };
+
+          const handleMinimapClick = (e: MouseEvent) => {
+            const minimapEl = container.querySelector('.minimap') as HTMLElement;
+            if (!minimapEl) return;
+            const rect = minimapEl.getBoundingClientRect();
+            if (e.clientX >= rect.left - 80 && e.clientX <= rect.right + 10) {
+              const model = editor.getModel();
+              if (!model) return;
+              const lineCount = model.getLineCount();
+              const ratio = (e.clientY - rect.top) / rect.height;
+              const targetLine = Math.max(1, Math.min(lineCount, Math.round(ratio * lineCount)));
+              editor.revealLineInCenter(targetLine);
+              editor.setPosition({ lineNumber: targetLine, column: 1 });
+              editor.focus();
+            }
+          };
+
+          container.addEventListener('mousemove', handleMinimapMouseMove);
+          container.addEventListener('mouseleave', handleMinimapMouseLeave);
+          container.addEventListener('click', handleMinimapClick);
+
+          editor.onDidDispose(() => {
+            container.removeEventListener('mousemove', handleMinimapMouseMove);
+            container.removeEventListener('mouseleave', handleMinimapMouseLeave);
+            container.removeEventListener('click', handleMinimapClick);
+          });
         }
 
         setupEmmet(editor, monaco);
@@ -957,6 +1076,17 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
         
         // Also broadcast initial status
         broadcastStatus();
+
+        const unSubSettings = SettingsStore.subscribe(() => {
+          const enabled = Boolean(SettingsStore.get("editor.minimap.enabled"));
+          if (editorRef.current && typeof editorRef.current.updateOptions === 'function') {
+            editorRef.current.updateOptions({ minimap: { enabled } });
+          }
+        });
+
+        editor.onDidDispose(() => {
+          unSubSettings();
+        });
 
         editor.updateOptions({
           smoothScrolling: true,
@@ -1335,9 +1465,9 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
         lineHeight: 1.5,
         fontLigatures: true,
         minimap: {
-          enabled: true,
+          enabled: Boolean(SettingsStore.get("editor.minimap.enabled")),
           size: 'proportional',
-          showSlider: 'mouseover',
+          showSlider: 'always',
           renderCharacters: true,
           maxColumn: 120,
         },
@@ -1755,6 +1885,47 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
             zIndex: 1
           }}
         >
+          {minimapHoverData?.visible && (
+            <div
+              className="absolute right-[130px] z-50 pointer-events-none rounded-xl shadow-2xl p-4 font-mono text-xs border border-border bg-[#1e1e1e] text-foreground animate-fadeIn"
+              style={{
+                top: `${minimapHoverData.top}px`,
+                width: '520px',
+                maxHeight: '240px',
+                overflow: 'hidden',
+                boxShadow: '0 16px 48px rgba(0,0,0,0.7)',
+                background: 'var(--ide-topbar, #252526)',
+                borderColor: 'var(--vsc-side-bar-border, #3b3b3b)',
+                transition: 'top 0.18s ease-out',
+              }}
+            >
+              {/* Arrow pointing right towards minimap */}
+              <div
+                className="absolute right-0 w-3 h-3 rotate-45 border-r border-t border-border translate-x-[50%]"
+                style={{
+                  top: `${minimapHoverData.arrowTop}px`,
+                  background: 'var(--ide-topbar, #252526)',
+                  borderColor: 'var(--vsc-side-bar-border, #3b3b3b)',
+                }}
+              />
+
+              <div className="flex flex-col space-y-1.5 relative z-10">
+                {minimapHoverData.lines.map((l) => (
+                  <div
+                    key={l.lineNum}
+                    className={`flex items-center px-3 py-1.5 rounded-md transition-all ${
+                      l.isTarget
+                        ? 'bg-white/10 border border-white/90 text-white font-bold shadow-md'
+                        : 'text-secondary/90'
+                    }`}
+                  >
+                    <span className="w-12 text-right pr-3 mr-3 border-r border-border/40 opacity-50 select-none text-xs font-mono">{l.lineNum}</span>
+                    <span className="truncate flex-1 font-mono text-xs">{l.text}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {activeFile && (
             isDiffTab ? (
               <DiffTabContent payload={activeFile.diffPayload!} theme={monacoTheme} />

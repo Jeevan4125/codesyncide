@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
-import { ChevronRight, MoreHorizontal } from "lucide-react";
+import { ChevronRight, MoreHorizontal, Eye, EyeOff } from "lucide-react";
+import { useSettingValue, SettingsStore } from "../../modules/settings";
 import BreadcrumbItem from "./BreadcrumbItem";
 import BreadcrumbDropdown from "./BreadcrumbDropdown";
 import BreadcrumbPathPicker, { PathPickerEntry } from "./BreadcrumbPathPicker";
@@ -149,7 +150,9 @@ const Breadcrumbs: React.FC<BreadcrumbsProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const serviceRef = useRef<typeof breadcrumbService | null>(null);
   const fileTreeRef = useRef<FileTreeNode[]>(fileTree);
-  
+
+  const minimapEnabled = Boolean(useSettingValue("editor.minimap.enabled"));
+
   // Use refs to prevent unnecessary re-renders
   const isMountedRef = useRef(true);
   const isInitializedRef = useRef(false);
@@ -394,8 +397,18 @@ const Breadcrumbs: React.FC<BreadcrumbsProps> = ({
   // Don't render if no items
   if (!state.items || state.items.length === 0) {
     return (
-      <div className={`h-6 px-2 flex items-center text-xs text-secondary/50 ${className}`}>
-        No file open
+      <div className={`h-6 px-2 flex items-center justify-between text-xs text-secondary/50 ${className}`}>
+        <span>No file open</span>
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            SettingsStore.set("editor.minimap.enabled", !minimapEnabled);
+          }}
+          className="p-1 rounded hover:bg-btn-hover transition-colors flex items-center justify-center text-secondary hover:text-primary"
+          title={minimapEnabled ? "Hide Minimap" : "Show Minimap"}
+        >
+          {minimapEnabled ? <Eye size={13} className="text-primary" /> : <EyeOff size={13} className="text-secondary/60" />}
+        </button>
       </div>
     );
   }
@@ -404,8 +417,9 @@ const Breadcrumbs: React.FC<BreadcrumbsProps> = ({
     <>
       <div
         ref={containerRef}
-        className={`h-6 px-2 flex items-center gap-0.5 overflow-x-auto scrollbar-thin bg-background border-b border-border ${className}`}
+        className={`h-6 px-2 flex items-center justify-between overflow-x-auto scrollbar-thin bg-background border-b border-border ${className}`}
       >
+        <div className="flex items-center gap-0.5 overflow-x-auto flex-1 min-w-0">
         {visible.map((item, index) => {
           const isActive = index === visible.length - 1 && hidden.length === 0;
           const isLast = index === visible.length - 1;
@@ -461,6 +475,21 @@ const Breadcrumbs: React.FC<BreadcrumbsProps> = ({
             <div className="w-3 h-3 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
           </div>
         )}
+        </div>
+
+        {/* Minimap Toggle Eye Button */}
+        <div className="flex items-center flex-shrink-0 pl-2">
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              SettingsStore.set("editor.minimap.enabled", !minimapEnabled);
+            }}
+            className="p-1 rounded hover:bg-btn-hover transition-colors flex items-center justify-center text-secondary hover:text-primary"
+            title={minimapEnabled ? "Hide Minimap" : "Show Minimap"}
+          >
+            {minimapEnabled ? <Eye size={13} className="text-primary" /> : <EyeOff size={13} className="text-secondary/60" />}
+          </button>
+        </div>
       </div>
 
       {showDropdown && dropdownItems.length > 0 && (

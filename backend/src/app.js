@@ -5,6 +5,7 @@ import authRoutes from './routes/authRoutes.js';
 import aiRoutes from './modules/ai-assistant/routes/aiRoutes.js';
 import collaborationRoutes from './modules/team-collaboration/routes/CollaborationRoutes.js';
 import analyticsRoutes from './routes/analyticsRoutes.js';
+import workspaceRoutes from './routes/workspaceRoutes.js';
 import { initDatabase } from './config/database.js';
 
 dotenv.config();

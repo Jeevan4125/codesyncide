@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { SettingsStore } from '../../modules/settings';
 import {
   File,
   Edit,
@@ -346,11 +347,21 @@ const MenuBar: React.FC<MenuBarProps> = ({
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(100);
   const [viewSettings, setViewSettings] = useState({
-    minimap: true,
+    minimap: Boolean(SettingsStore.get("editor.minimap.enabled")),
     breadcrumbs: true,
     statusBar: true,
     editorTabs: true,
   });
+
+  useEffect(() => {
+    const unsubscribe = SettingsStore.subscribe(() => {
+      setViewSettings((prev) => ({
+        ...prev,
+        minimap: Boolean(SettingsStore.get("editor.minimap.enabled")),
+      }));
+    });
+    return unsubscribe;
+  }, []);
 
   // Help modal states
   const [showWelcome, setShowWelcome] = useState(false);
@@ -661,13 +672,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
 
     switch (setting) {
       case 'minimap':
-        const editorElement = document.querySelector('.monaco-editor');
-        if (editorElement) {
-          const minimap = editorElement.querySelector('.minimap');
-          if (minimap) {
-            (minimap as HTMLElement).style.display = value ? '' : 'none';
-          }
-        }
+        SettingsStore.set("editor.minimap.enabled", value);
         break;
       case 'breadcrumbs':
         const breadcrumbs = document.querySelector('.breadcrumbs-container');
@@ -1614,6 +1619,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
       label: 'View',
       icon: <Eye size={14} />,
       items: ViewMenuItems({
+        minimapEnabled: viewSettings.minimap,
         onToggleSidebar: handleToggleSidebar,
         onToggleRightSidebar: handleToggleRightSidebar,
         onToggleTerminal: handleToggleTerminal,

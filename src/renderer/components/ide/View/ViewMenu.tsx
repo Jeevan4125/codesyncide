@@ -13,6 +13,7 @@ export interface ViewMenuProps {
   onZoomOut?: () => void;
   onOpenEditorLayout?: () => void;
   onOpenViewSettings?: () => void;
+  minimapEnabled?: boolean;
   onToggleMinimap?: () => void;
   onToggleBreadcrumbs?: () => void;
   onToggleStatusBar?: () => void;
@@ -42,6 +43,7 @@ export const ViewMenuItems = ({
   onZoomOut,
   onOpenEditorLayout,
   onOpenViewSettings,
+  minimapEnabled,
   onToggleMinimap,
   onToggleBreadcrumbs,
   onToggleStatusBar,
@@ -88,7 +90,7 @@ export const ViewMenuItems = ({
     { label: 'Zoom In', shortcut: 'Ctrl+=', action: onZoomIn },
     { label: 'Zoom Out', shortcut: 'Ctrl+-', action: onZoomOut },
     { label: '---' },
-    { label: 'Minimap', action: onToggleMinimap },
+    { label: minimapEnabled ? 'Hide Minimap' : 'Show Minimap', action: onToggleMinimap },
     { label: 'Breadcrumbs', action: onToggleBreadcrumbs },
     { label: 'Status Bar', action: onToggleStatusBar },
     { label: 'Editor Tabs', action: onToggleEditorTabs },

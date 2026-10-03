@@ -2,7 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/CodeSync-IDE.iml" filepath="$PROJECT_DIR$/.idea/CodeSync-IDE.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/codesync.iml" filepath="$PROJECT_DIR$/.idea/codesync.iml" />
     </modules>
   </component>
 </project>

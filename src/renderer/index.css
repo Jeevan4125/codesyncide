@@ -179,6 +179,18 @@ body {
   transition: opacity 0.2s ease !important;
 }
 
+/* Minimap slider & hover preview styling */
+.monaco-editor .minimap {
+  pointer-events: auto !important;
+}
+.monaco-editor .minimap-slider {
+  background: rgba(150, 150, 150, 0.4) !important;
+  pointer-events: auto !important;
+}
+.monaco-editor .minimap-slider:hover {
+  background: rgba(180, 180, 180, 0.6) !important;
+}
+
 /* Enable smooth scrolling for all scroll containers */
 * {
   scroll-behavior: smooth;
