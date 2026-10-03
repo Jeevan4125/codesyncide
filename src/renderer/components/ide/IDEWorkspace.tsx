@@ -88,11 +88,12 @@ import { useRunSystem } from '../../hooks/useRunSystem';
 
 // ===== CODESYNC HUB IMPORTS =====
 import CodeSyncHub from '../hub/CodeSyncHub';
+import { recordAnalyticsEvent } from '../../services/teamAnalyticsService';
 import { notificationService } from '../../services/notificationService';
 import { useNotificationStore } from '../../store/notificationStore';
 
 // ===== DEFINE HubTab LOCALLY to avoid import conflict =====
-export type HubTab = 'overview' | 'project-map' | 'time-machine' | 'tasks' | 'analytics' | 'activity' | 'snapshots' | 'settings';
+export type HubTab = 'overview' | 'analytics' | 'activity' | 'project-map' | 'time-machine' | 'tasks' | 'snapshots' | 'settings';
 
 // ===== IMAGE EXTENSION DETECTION =====
 const IMAGE_EXTENSIONS = new Set([
@@ -2330,27 +2331,54 @@ const handleCloseFolder = useCallback(async () => {
   const [activeSidebarTab, setActiveSidebarTab] = useState<SidebarTab>('explorer');
   const lastErrorNotifiedRef = useRef<string>('');
 
-  // Listen for navigation events from notifications
+  // Listen for navigation events from notifications and Hub
   useEffect(() => {
     const handleNavigate = (event: CustomEvent) => {
       const { target } = event.detail;
       if (target === 'problems-panel') {
         setIsTerminalOpen(true);
         setActiveBottomPanel('problems');
-      } else if (target === 'activity') {
-        // Navigate to Hub activity tab
-        const hubEvent = new CustomEvent('codesync-hub-navigate', {
-          detail: { tab: 'activity' }
-        });
-        window.dispatchEvent(hubEvent);
+      } else if (target === 'activity' || target === 'activities') {
+        setActiveSidebarTab('hub');
+        setActiveHubTab('activity');
+      }
+    };
+
+    const handleHubNavigate = (event: CustomEvent) => {
+      const { tab } = event.detail || {};
+      if (tab) {
+        setActiveSidebarTab('hub');
+        setActiveHubTab(tab as HubTab);
+      }
+    };
+
+    const handleOpenFileEvent = (event: CustomEvent) => {
+      const { filePath } = event.detail || {};
+      if (filePath) {
+        setActiveSidebarTab('explorer');
+        handleOpenFileByPath(filePath);
+      }
+    };
+
+    const handleOpenDiffEvent = (event: CustomEvent) => {
+      const { filePath, fileName, oldContent, newContent, label } = event.detail || {};
+      if (filePath && fileName) {
+        setActiveSidebarTab('explorer');
+        handleOpenDiff(filePath, fileName, oldContent || '', newContent || '', label || 'Changes');
       }
     };
 
     window.addEventListener('codesync-navigate', handleNavigate as EventListener);
+    window.addEventListener('codesync-hub-navigate', handleHubNavigate as EventListener);
+    window.addEventListener('codesync-open-file', handleOpenFileEvent as EventListener);
+    window.addEventListener('codesync-open-diff', handleOpenDiffEvent as EventListener);
     return () => {
       window.removeEventListener('codesync-navigate', handleNavigate as EventListener);
+      window.removeEventListener('codesync-hub-navigate', handleHubNavigate as EventListener);
+      window.removeEventListener('codesync-open-file', handleOpenFileEvent as EventListener);
+      window.removeEventListener('codesync-open-diff', handleOpenDiffEvent as EventListener);
     };
-  }, []);
+  }, [handleOpenFileByPath, handleOpenDiff]);
 
   // Listen for toast events from CodeSync Hub
   useEffect(() => {
@@ -2393,6 +2421,16 @@ const handleCloseFolder = useCallback(async () => {
           );
           if (rootTrees.length > 0) await refreshTrees();
           showToast(`Saved ${newName}`, 'success');
+          recordAnalyticsEvent({
+            activityType: 'file_create',
+            source: 'editor',
+            details: {
+              fileName: newName,
+              filePath: savePath,
+              action: 'created',
+              lines: file.content.split('\n').length,
+            },
+          });
         } else {
           showToast(`Failed to save ${file.name}`, 'error');
         }
@@ -2435,8 +2473,18 @@ const handleCloseFolder = useCallback(async () => {
           invalidatePrettierConfigCache();
         }
         
-        // ===== ADD NOTIFICATION =====
+        // ===== ADD NOTIFICATION & ANALYTICS AUDIT =====
         notificationService.notifyFileSaved(file.name);
+        recordAnalyticsEvent({
+          activityType: 'file_edit',
+          source: 'editor',
+          details: {
+            fileName: file.name,
+            filePath: file.path,
+            action: 'saved',
+            lines: contentToSave.split('\n').length,
+          },
+        });
       } else {
         console.error('Failed to save file:', result.error);
         showToast(`Failed to save ${file.name}`, 'error');
@@ -2514,7 +2562,19 @@ const handleCloseAllEditors = useCallback(() => {
       if (rootTrees.length === 0 || !api) return;
       const parentPath = findPathInForest(rootTrees, parentId) ?? rootTrees[0].path;
       const result = await api.createFile(parentPath, name);
-      if (result.success) await refreshTrees();
+      if (result.success) {
+        await refreshTrees();
+        const fullCreatedPath = result.path || `${parentPath}/${name}`;
+        recordAnalyticsEvent({
+          activityType: 'file_create',
+          source: 'editor',
+          details: {
+            fileName: name,
+            filePath: fullCreatedPath,
+            action: 'created',
+          },
+        });
+      }
     },
     [rootTrees, refreshTrees]
   );
@@ -2536,11 +2596,21 @@ const handleCloseAllEditors = useCallback(() => {
       if (rootTrees.length === 0 || !api) return;
       const targetPath = findPathInForest(rootTrees, fileId);
       if (!targetPath) return;
+      const fileName = targetPath.split(/[\\/]/).pop() || 'file';
       const result = await api.deletePath(targetPath);
       if (result.success) {
         closeTab(fileId);
         await refreshTrees();
         showToast('Deleted', 'success');
+        recordAnalyticsEvent({
+          activityType: 'file_delete',
+          source: 'editor',
+          details: {
+            fileName,
+            filePath: targetPath,
+            action: 'deleted',
+          },
+        });
       } else {
         showToast(result.error ?? 'Failed to delete', 'error');
       }
@@ -2554,21 +2624,34 @@ const handleCloseAllEditors = useCallback(() => {
       if (rootTrees.length === 0 || !api) return;
       const targetPath = findPathInForest(rootTrees, fileId);
       if (!targetPath) return;
+      const oldFileName = targetPath.split(/[\\/]/).pop() || '';
       const result = await api.renamePath(targetPath, newName);
       if (result.success) {
+        const newPath = result.path ?? targetPath;
         setOpenFiles((prev) =>
           prev.map((f) =>
             f.id === fileId
               ? {
                   ...f,
                   name: newName,
-                  path: result.path ?? f.path,
+                  path: newPath,
                   language: languageFromFileName(newName),
                 }
               : f
           )
         );
         await refreshTrees();
+        recordAnalyticsEvent({
+          activityType: 'file_rename',
+          source: 'editor',
+          details: {
+            fileName: newName,
+            filePath: newPath,
+            oldPath: targetPath,
+            oldName: oldFileName,
+            action: 'renamed',
+          },
+        });
       } else {
         showToast(result.error ?? 'Rename failed', 'error');
       }
@@ -2586,6 +2669,16 @@ const handleCloseAllEditors = useCallback(() => {
       if (result.success) {
         await refreshTrees();
         showToast('Duplicated', 'success');
+        const dupName = targetPath.split(/[\\/]/).pop() || 'copy';
+        recordAnalyticsEvent({
+          activityType: 'file_create',
+          source: 'editor',
+          details: {
+            fileName: dupName,
+            filePath: result.path || targetPath,
+            action: 'created',
+          },
+        });
       } else {
         showToast(result.error ?? 'Duplicate failed', 'error');
       }

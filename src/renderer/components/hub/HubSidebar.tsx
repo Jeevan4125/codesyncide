@@ -31,11 +31,11 @@ const HubSidebar: React.FC<HubSidebarProps> = ({ activeTab, onTabChange }) => {
 
   const navItems: NavItem[] = [
     { id: 'overview', label: 'Overview' },
+    { id: 'analytics', label: 'Analytics' },
+    { id: 'activity', label: 'Activities' },
     { id: 'project-map', label: 'Project Map' },
     { id: 'time-machine', label: 'Time Machine' },
     { id: 'tasks', label: 'Tasks', badge: taskBadge },
-    { id: 'analytics', label: 'Analytics' },
-    { id: 'activity', label: 'Activity' },
     { id: 'snapshots', label: 'Snapshots', badge: snapshotBadge },
     { id: 'settings', label: 'Settings' },
   ];

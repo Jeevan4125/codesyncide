@@ -9,6 +9,7 @@ import {
   sendLoginAlertEmail
 } from "../email.js";
 import { generateToken } from "../middleware/auth.js";
+import { query } from "../config/database.js";
 
 // Register new user
 export const register = async (req, res) => {
@@ -210,6 +211,7 @@ export const login = async (req, res) => {
 
     // Update last login (this runs regardless of email success)
     await UserModel.updateLastLogin(user.id);
+    await query('INSERT INTO analytics_sessions (user_id) VALUES ($1)', [user.id]);
     console.log("✅ Last login updated");
 
     return res.status(200).json({
@@ -419,6 +421,13 @@ export const logout = async (req, res) => {
         console.log("Refresh token revocation skipped:", error.message);
       }
     }
+
+    await query(
+      `UPDATE analytics_sessions
+       SET ended_at = CURRENT_TIMESTAMP, last_activity_at = CURRENT_TIMESTAMP
+       WHERE user_id = $1 AND ended_at IS NULL`,
+      [req.user.id],
+    );
 
     return res.status(200).json({
       success: true,

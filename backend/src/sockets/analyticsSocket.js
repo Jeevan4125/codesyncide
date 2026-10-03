@@ -29,6 +29,9 @@ export function setupAnalyticsSocket(io) {
     emitError(projectId, message) {
       io.to(room(projectId)).emit("analytics:error", { message });
     },
+    emitUpdate(data) {
+      io.emit("analytics:update", data || { timestamp: Date.now() });
+    },
   };
 }
 

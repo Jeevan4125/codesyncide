@@ -74,6 +74,10 @@ class AnalyticsService {
   private socket: Socket | null = null;
   private currentProjectId: string | null = null;
 
+  private projectRoute(projectId: string) {
+    return encodeURIComponent(projectId);
+  }
+
   private async ensureSocket(projectId: string) {
     if (this.socket && this.currentProjectId === projectId) return this.socket;
 
@@ -140,13 +144,13 @@ class AnalyticsService {
     try {
       // Try to fetch cached results first for instant paint, then kick off a fresh scan.
       try {
-        const cached = await this.request(`/${ctx.projectId}`);
+        const cached = await this.request(`/${this.projectRoute(ctx.projectId)}`);
         if (cached?.data) useAnalyticsStore.getState().setAnalytics(cached.data);
       } catch {
         /* no cache yet, that's fine */
       }
 
-      await this.request(`/${ctx.projectId}/analyze`, {
+      await this.request(`/${this.projectRoute(ctx.projectId)}/analyze`, {
         method: 'POST',
         body: JSON.stringify({ projectPath: ctx.projectPath, deep, watch: true }),
       });
@@ -162,7 +166,7 @@ class AnalyticsService {
     useAnalyticsStore.getState().setLoading(true);
     await this.ensureSocket(ctx.projectId);
     try {
-      await this.request(`/${ctx.projectId}/refresh`, {
+      await this.request(`/${this.projectRoute(ctx.projectId)}/refresh`, {
         method: 'POST',
         body: JSON.stringify({ projectPath: ctx.projectPath }),
       });

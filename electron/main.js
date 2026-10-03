@@ -99,8 +99,7 @@ function resolveExecutableCandidates(candidates) {
     }
   }
 
-  const commandName = allCandidates.find((candidate) => !candidate.includes('/') && !candidate.includes('\\'));
-  return commandName || allCandidates[0];
+  return null;
 }
 
 function getAvailableShells() {
@@ -159,10 +158,19 @@ function getDefaultShellProfile() {
   return found ? found.profile : (process.platform === 'win32' ? 'cmd' : 'bash');
 }
 
+function getEffectiveShellProfile(profile) {
+  const shells = getAvailableShells();
+  const requestedProfile = profile || getDefaultShellProfile();
+  if (shells.some((shell) => shell.profile === requestedProfile)) {
+    return requestedProfile;
+  }
+  return shells[0]?.profile || (process.platform === 'win32' ? 'cmd' : 'bash');
+}
+
 function getShell(profile) {
   const platform = process.platform;
   const shells = getAvailableShells();
-  const normalizedProfile = profile || getDefaultShellProfile();
+  const normalizedProfile = getEffectiveShellProfile(profile);
   const match = shells.find((shell) => shell.profile === normalizedProfile);
 
   if (match) {
@@ -184,7 +192,7 @@ function getShell(profile) {
 
 function getShellArgs(profile) {
   const platform = process.platform;
-  const normalizedProfile = profile || getDefaultShellProfile();
+  const normalizedProfile = getEffectiveShellProfile(profile);
 
   if (platform === 'win32') {
     switch (normalizedProfile) {

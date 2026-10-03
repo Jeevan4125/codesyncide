@@ -4,7 +4,7 @@ import React from 'react';
 import HubContent from './HubContent';
 import NotificationBell from './NotificationBell';
 
-export type HubTab = 'overview' | 'project-map' | 'time-machine' | 'tasks' | 'analytics' | 'activity' | 'snapshots' | 'settings';
+export type HubTab = 'overview' | 'analytics' | 'activity' | 'project-map' | 'time-machine' | 'tasks' | 'snapshots' | 'settings';
 
 interface CodeSyncHubProps {
   activeTab: HubTab;
