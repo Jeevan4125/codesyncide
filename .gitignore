@@ -1,6 +1,22 @@
+# Dependencies
 node_modules/
+**/node_modules/
+
+# Build outputs
 dist/
 release/
-.DS_Store
+release/**
+out/
+build/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Flutter
+.flutter/
+.flutter_tool_state/
+
+# Logs
 *.log
-.vite/

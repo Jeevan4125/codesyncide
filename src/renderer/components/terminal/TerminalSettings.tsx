@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Settings } from 'lucide-react';
 import { useTerminalStore } from '../../store/terminalStore';
 
@@ -23,8 +24,10 @@ const TerminalSettings: React.FC<TerminalSettingsProps> = ({ onClose }) => {
   };
 
   const fontFamilies = [
+    '"Cascadia Mono", "Cascadia Code", Consolas, monospace',
+    '"Cascadia Mono", monospace',
+    '"Cascadia Code", monospace',
     'Consolas, "Courier New", monospace',
-    'Cascadia Code, "Cascadia Code PL", monospace',
     'Fira Code, "Fira Code Retina", monospace',
     'JetBrains Mono, monospace',
     'Source Code Pro, monospace',
@@ -42,23 +45,20 @@ const TerminalSettings: React.FC<TerminalSettingsProps> = ({ onClose }) => {
     'Light',
   ];
 
-  const cursorStyles = [
-    { value: 'block', label: 'Block' },
-    { value: 'underline', label: 'Underline' },
-    { value: 'bar', label: 'Bar' },
-  ];
-
   const scrollbackOptions = [1000, 5000, 10000, 20000, 50000];
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+      className="fixed inset-0 z-[10000] flex items-center justify-center overflow-y-auto bg-black/50 p-4 backdrop-blur-sm"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className="w-[500px] max-h-[80vh] rounded-lg shadow-xl overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="terminal-settings-title"
+        className="flex w-[min(500px,calc(100vw-32px))] max-h-[calc(100dvh-32px)] min-h-0 flex-col overflow-hidden rounded-lg shadow-xl"
         style={{
           backgroundColor: "var(--vsc-panel-background)",
           border: "1px solid var(--vsc-panel-border)",
@@ -66,12 +66,12 @@ const TerminalSettings: React.FC<TerminalSettingsProps> = ({ onClose }) => {
       >
         {/* Header */}
         <div
-          className="flex items-center justify-between px-4 py-3 border-b"
+          className="flex shrink-0 items-center justify-between border-b px-4 py-3"
           style={{ borderColor: "var(--vsc-panel-border)" }}
         >
           <div className="flex items-center gap-2">
             <Settings size={16} style={{ color: "var(--vsc-foreground)" }} />
-            <span style={{ color: "var(--vsc-foreground)" }} className="text-sm font-medium">
+            <span id="terminal-settings-title" style={{ color: "var(--vsc-foreground)" }} className="text-sm font-medium">
               Terminal Settings
             </span>
           </div>
@@ -84,7 +84,7 @@ const TerminalSettings: React.FC<TerminalSettingsProps> = ({ onClose }) => {
         </div>
 
         {/* Content */}
-        <div className="p-4 overflow-y-auto max-h-[calc(80vh-60px)]">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
           <div className="space-y-4">
             {/* Font Family */}
             <div>
@@ -148,42 +148,18 @@ const TerminalSettings: React.FC<TerminalSettingsProps> = ({ onClose }) => {
               />
             </div>
 
-            {/* Cursor Style */}
-            <div>
+            <div
+              className="rounded px-2 py-1.5 text-[11px]"
+              style={{
+                backgroundColor: "var(--vsc-input-background)",
+                color: "var(--vsc-input-foreground)",
+                border: "1px solid var(--vsc-input-border)",
+              }}
+            >
               <label className="block text-[11px] font-medium mb-1" style={{ color: "var(--vsc-foreground)" }}>
-                Cursor Style
+                Cursor
               </label>
-              <select
-                value={localSettings.cursorStyle}
-                onChange={(e) => handleChange('cursorStyle', e.target.value as any)}
-                className="w-full px-2 py-1.5 rounded text-[11px] outline-none"
-                style={{
-                  backgroundColor: "var(--vsc-input-background)",
-                  color: "var(--vsc-input-foreground)",
-                  border: "1px solid var(--vsc-input-border)",
-                }}
-              >
-                {cursorStyles.map((style) => (
-                  <option key={style.value} value={style.value}>{style.label}</option>
-                ))}
-              </select>
-            </div>
-
-            {/* Cursor Blink */}
-            <div className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={localSettings.cursorBlink}
-                onChange={(e) => handleChange('cursorBlink', e.target.checked)}
-                id="cursorBlink"
-                className="rounded"
-                style={{
-                  accentColor: "var(--vsc-accent-color)",
-                }}
-              />
-              <label htmlFor="cursorBlink" className="text-[11px]" style={{ color: "var(--vsc-foreground)" }}>
-                Cursor Blink
-              </label>
+              <span>Steady vertical bar (non-blinking)</span>
             </div>
 
             {/* Scrollback */}
@@ -257,7 +233,8 @@ const TerminalSettings: React.FC<TerminalSettingsProps> = ({ onClose }) => {
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };
 

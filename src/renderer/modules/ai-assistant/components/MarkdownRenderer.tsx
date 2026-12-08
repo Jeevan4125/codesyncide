@@ -7,10 +7,15 @@ import { Copy, Check } from "lucide-react";
 
 interface MarkdownRendererProps {
   content: string;
+  variant?: "default" | "chat";
 }
 
-const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
+const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
+  content,
+  variant = "default",
+}) => {
   const [copied, setCopied] = useState("");
+  const isChat = variant === "chat";
 
   const copyCode = async (code: string) => {
     await navigator.clipboard.writeText(code);
@@ -60,47 +65,47 @@ const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
           },
 
           h1: ({ children }) => (
-            <h1 className="text-sm font-bold mt-3 mb-2 text-primary">
+            <h1 className={`text-sm font-bold mt-3 mb-2 ${isChat ? "text-white" : "text-primary"}`}>
               {children}
             </h1>
           ),
 
           h2: ({ children }) => (
-            <h2 className="text-xs font-semibold mt-2.5 mb-1.5 text-primary">
+            <h2 className={`text-xs font-semibold mt-2.5 mb-1.5 ${isChat ? "text-white" : "text-primary"}`}>
               {children}
             </h2>
           ),
 
           h3: ({ children }) => (
-            <h3 className="text-[11px] font-semibold mt-2 mb-1 text-primary">
+            <h3 className={`text-[11px] font-semibold mt-2 mb-1 ${isChat ? "text-white" : "text-primary"}`}>
               {children}
             </h3>
           ),
 
           p: ({ children }) => (
-            <p className="text-[10px] leading-5 my-1 text-secondary">
+            <p className={`leading-relaxed ${isChat ? "my-0 text-[13px] text-white" : "my-1 text-[10px] leading-5 text-secondary"}`}>
               {children}
             </p>
           ),
 
           ul: ({ children }) => (
-            <ul className="list-disc ml-4 my-1 text-[10px] text-secondary">
+            <ul className={`list-disc ml-4 my-1 ${isChat ? "text-[13px] text-white" : "text-[10px] text-secondary"}`}>
               {children}
             </ul>
           ),
 
           ol: ({ children }) => (
-            <ol className="list-decimal ml-4 my-1 text-[10px] text-secondary">
+            <ol className={`list-decimal ml-4 my-1 ${isChat ? "text-[13px] text-white" : "text-[10px] text-secondary"}`}>
               {children}
             </ol>
           ),
 
           li: ({ children }) => (
-            <li className="my-0.5 text-[10px] text-secondary">{children}</li>
+            <li className={`my-0.5 ${isChat ? "text-[13px] text-white" : "text-[10px] text-secondary"}`}>{children}</li>
           ),
 
           blockquote: ({ children }) => (
-            <blockquote className="border-l-3 border-blue-500 pl-2.5 italic my-1.5 text-[10px] text-secondary/80">
+            <blockquote className={`border-l-3 border-blue-500 pl-2.5 italic my-1.5 ${isChat ? "text-[13px] text-white/90" : "text-[10px] text-secondary/80"}`}>
               {children}
             </blockquote>
           ),
@@ -110,20 +115,20 @@ const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
               href={href}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-blue-400 underline text-[10px]"
+              className={`${isChat ? "text-cyan-200" : "text-blue-400"} underline ${isChat ? "text-[13px]" : "text-[10px]"}`}
             >
               {children}
             </a>
           ),
 
           strong: ({ children }) => (
-            <strong className="font-semibold text-primary text-[10px]">
+            <strong className={`font-semibold ${isChat ? "text-white text-[13px]" : "text-primary text-[10px]"}`}>
               {children}
             </strong>
           ),
 
           em: ({ children }) => (
-            <em className="italic text-secondary/70 text-[10px]">{children}</em>
+            <em className={`italic ${isChat ? "text-white/90 text-[13px]" : "text-secondary/70 text-[10px]"}`}>{children}</em>
           ),
 
           hr: () => <hr className="my-3 border-zinc-700" />,

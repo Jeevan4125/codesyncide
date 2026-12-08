@@ -1,7 +1,29 @@
 // backend/src/models/RecentWorkspace.js
-import { getOne, getAll, insert, update, deleteQuery } from "../config/database.js";
+import { getOne, getAll, insert, update, deleteQuery, query } from "../config/database.js";
 
 export const RecentWorkspaceModel = {
+  async ensureSchema() {
+    await query(`
+      CREATE TABLE IF NOT EXISTS recent_workspaces (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        project_id VARCHAR(255),
+        workspace_id VARCHAR(255),
+        name VARCHAR(255) NOT NULL,
+        path TEXT NOT NULL,
+        last_opened_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    await query(
+      "CREATE INDEX IF NOT EXISTS idx_recent_workspaces_user_id ON recent_workspaces(user_id)"
+    );
+    await query(
+      "CREATE INDEX IF NOT EXISTS idx_recent_workspaces_last_opened_at ON recent_workspaces(last_opened_at DESC)"
+    );
+  },
+
   async upsert({ userId, projectId, workspaceId, name, path }) {
     try {
       const existing = await getOne(
@@ -50,6 +72,9 @@ export const RecentWorkspaceModel = {
       );
       return rows || [];
     } catch (error) {
+      if (/relation "recent_workspaces" does not exist/i.test(error.message)) {
+        return [];
+      }
       console.error("❌ RecentWorkspaceModel.getByUserId error:", error.message);
       throw error;
     }

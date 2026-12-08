@@ -36,6 +36,13 @@ export const ParticipantModel = {
     );
   },
 
+  async findActiveByIdInRoom(id, roomId) {
+    return await getOne(
+      'SELECT * FROM room_participants WHERE id = $1 AND room_id = $2 AND left_at IS NULL',
+      [id, roomId]
+    );
+  },
+
   async findByRoomAndUser(roomId, userId) {
     return await getOne(
       'SELECT * FROM room_participants WHERE room_id = $1 AND user_id = $2',
@@ -43,9 +50,23 @@ export const ParticipantModel = {
     );
   },
 
+  async findActiveByRoomAndUser(roomId, userId) {
+    return await getOne(
+      'SELECT * FROM room_participants WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL',
+      [roomId, userId]
+    );
+  },
+
   async findByRoomAndGuest(roomId, guestId) {
     return await getOne(
       'SELECT * FROM room_participants WHERE room_id = $1 AND guest_id = $2',
+      [roomId, guestId]
+    );
+  },
+
+  async findActiveByRoomAndGuest(roomId, guestId) {
+    return await getOne(
+      'SELECT * FROM room_participants WHERE room_id = $1 AND guest_id = $2 AND left_at IS NULL',
       [roomId, guestId]
     );
   },
@@ -64,9 +85,23 @@ export const ParticipantModel = {
     );
   },
 
+  async findActiveRoomIdsByUser(userId) {
+    return await getAll(
+      'SELECT DISTINCT room_id FROM room_participants WHERE user_id = $1 AND left_at IS NULL',
+      [userId]
+    );
+  },
+
+  async findActiveRoomIdsByGuest(guestId) {
+    return await getAll(
+      'SELECT DISTINCT room_id FROM room_participants WHERE guest_id = $1 AND left_at IS NULL',
+      [guestId]
+    );
+  },
+
   async updateStatus(id, status) {
     const result = await update(
-      'UPDATE room_participants SET status = $1, last_active = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *',
+      'UPDATE room_participants SET status = $1, is_typing = FALSE, last_active = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *',
       [status, id]
     );
     return result || null;
@@ -100,6 +135,14 @@ export const ParticipantModel = {
     const result = await update(
       'UPDATE room_participants SET role = $1, last_active = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *',
       [role, id]
+    );
+    return result || null;
+  },
+
+  async rejoin(id) {
+    const result = await update(
+      'UPDATE room_participants SET status = $1, left_at = NULL, is_typing = false, last_active = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *',
+      [PARTICIPANT_STATUS.ONLINE, id]
     );
     return result || null;
   },

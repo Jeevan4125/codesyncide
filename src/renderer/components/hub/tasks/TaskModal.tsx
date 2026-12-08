@@ -1,6 +1,7 @@
 // src/renderer/components/hub/tasks/TaskModal.tsx
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
+import type { FormEvent } from 'react';
 import { CodeSyncTask, TaskStatus, TaskPriority, TaskFileReference } from '../../../types/task';
 import { X, File, FolderOpen } from 'lucide-react';
 
@@ -62,7 +63,7 @@ const TaskModal: React.FC<TaskModalProps> = ({ task, onSave, onDelete, onClose }
     titleRef.current?.focus();
   }, []);
 
-  const handleSubmit = useCallback(async (e: React.FormEvent) => {
+  const handleSubmit = useCallback(async (e: FormEvent) => {
     e.preventDefault();
     if (!title.trim() || isSaving) return;
 

@@ -13,6 +13,7 @@ export const socketAuthMiddleware = async (socket, next) => {
         socket.userId = decoded.id;
         socket.username = decoded.full_name || decoded.username || "User";
         socket.isGuest = false;
+        socket.data.userId = socket.userId;
         socket.user = decoded;
         console.log(
           `🔐 Authenticated user: ${socket.username} (${socket.userId})`,
@@ -26,6 +27,7 @@ export const socketAuthMiddleware = async (socket, next) => {
       socket.guestId = guestId;
       socket.username = `Guest_${guestId.slice(0, 6)}`;
       socket.isGuest = true;
+      socket.data.guestId = guestId;
       socket.user = null;
       console.log(`👤 Guest connected: ${socket.username}`);
     } else {

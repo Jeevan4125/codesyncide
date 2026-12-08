@@ -1,7 +1,10 @@
 // backend/src/modules/team-collaboration/controllers/RoomController.js
 import { RoomService } from '../services/RoomService.js';
+import { RoomModel } from '../models/Room.js';
 import { validateCreateRoom, validateJoinRoom } from '../utils/validators.js';
 import { formatRoom } from '../utils/formatters.js';
+import { getSocketService } from '../services/socketService.js';
+import { CallService } from '../services/CallService.js';
 
 export const createRoom = async (req, res) => {
   try {
@@ -57,23 +60,27 @@ export const joinRoom = async (req, res) => {
     console.log('📝 Join room request for user:', userId, username);
     console.log('📝 Request body:', req.body);
     
-    const { inviteCode } = req.body;
-    if (!inviteCode) {
+    const rawInviteCode = req.body?.inviteCode;
+    if (typeof rawInviteCode !== 'string' || !rawInviteCode.trim()) {
       return res.status(400).json({
         success: false,
         message: 'Room ID (inviteCode) is required',
       });
     }
-    
-    if (inviteCode.length !== 8) {
+
+    const validation = validateJoinRoom({
+      invite_code: rawInviteCode.trim().toUpperCase(),
+    });
+    if (!validation.valid) {
       return res.status(400).json({
         success: false,
         message: 'Room ID must be 8 characters long',
+        errors: validation.error,
       });
     }
     
     const room = await RoomService.joinRoom(
-      inviteCode.toUpperCase(),
+      validation.data.invite_code,
       userId,
       username
     );
@@ -86,7 +93,8 @@ export const joinRoom = async (req, res) => {
     });
   } catch (error) {
     console.error('❌ Join room error:', error);
-    return res.status(400).json({
+    const statusCode = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
+    return res.status(statusCode).json({
       success: false,
       message: error.message || 'Failed to join room',
     });
@@ -142,18 +150,55 @@ export const getRoomInfo = async (req, res) => {
   }
 };
 
+export const getCallToken = async (req, res) => {
+  try {
+    const data = await CallService.createParticipantToken(
+      req.params.roomId,
+      req.user.id,
+    );
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    console.error('Create collaboration call token error:', error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || 'Could not authorize the room call',
+    });
+  }
+};
+
+export const getParticipantProfile = async (req, res) => {
+  try {
+    const profile = await RoomService.getParticipantProfile(
+      req.params.roomId,
+      req.params.participantId,
+    );
+    return res.status(200).json({ success: true, data: profile });
+  } catch (error) {
+    console.error('Get participant profile error:', error);
+    return res.status(error.statusCode || 400).json({
+      success: false,
+      message: error.message || 'Failed to load member profile',
+    });
+  }
+};
+
 export const updateParticipantRole = async (req, res) => {
   try {
     const { roomId } = req.params;
-    const { targetUserId, role } = req.body;
+    const { targetParticipantId, role } = req.body;
     const userId = req.user.id;
     
     const room = await RoomService.updateParticipantRole(
       roomId,
       userId,
-      targetUserId,
+      targetParticipantId,
       role
     );
+
+    getSocketService().to(roomId).emit('room:participants', {
+      roomId,
+      participants: room.participants,
+    });
     
     return res.status(200).json({
       success: true,
@@ -161,18 +206,57 @@ export const updateParticipantRole = async (req, res) => {
     });
   } catch (error) {
     console.error('Update role error:', error);
-    return res.status(400).json({
+    return res.status(error.statusCode || 400).json({
       success: false,
       message: error.message || 'Failed to update role',
     });
   }
 };
 
+export const removeParticipant = async (req, res) => {
+  try {
+    const { roomId, participantId } = req.params;
+    const { participant, room } = await RoomService.removeParticipant(
+      roomId,
+      req.user.id,
+      participantId,
+    );
+    const io = getSocketService();
+    const sockets = await io.in(roomId).fetchSockets();
+
+    for (const remoteSocket of sockets) {
+      if (
+        (remoteSocket.data?.userId &&
+          String(remoteSocket.data.userId) === String(participant.user_id)) ||
+        (remoteSocket.data?.guestId &&
+          remoteSocket.data.guestId === participant.guest_id)
+      ) {
+        remoteSocket.emit('room:removed', { roomId });
+        await remoteSocket.disconnect(true);
+      }
+    }
+
+    io.to(roomId).emit('room:participants', {
+      roomId,
+      participants: room.participants,
+    });
+
+    return res.status(200).json({ success: true, data: room });
+  } catch (error) {
+    console.error('Remove participant error:', error);
+    return res.status(error.statusCode || 400).json({
+      success: false,
+      message: error.message || 'Failed to remove participant',
+    });
+  }
+};
+
 export const getRooms = async (req, res) => {
   try {
+    const rooms = await RoomModel.findRoomHistoryByUserId(req.user.id);
     return res.status(200).json({
       success: true,
-      data: [],
+      data: rooms.map((room) => formatRoom(room)),
     });
   } catch (error) {
     console.error('Get rooms error:', error);

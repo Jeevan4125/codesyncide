@@ -16,7 +16,63 @@ export interface GitDecoration {
 
 export const normalizePath = (p: string): string => {
   if (!p) return '';
-  return p.replace(/\\/g, '/').toLowerCase();
+  const clean = p.replace(/\\/g, '/').replace(/\/+/g, '/').toLowerCase();
+  if (clean.length > 1 && clean.endsWith('/')) {
+    return clean.slice(0, -1);
+  }
+  return clean;
+};
+
+const getPriority = (code: string) => {
+  switch (code) {
+    case 'C': return 7;
+    case 'M': return 6;
+    case 'R': return 5;
+    case 'A': return 4;
+    case 'D': return 3;
+    case 'U': return 2;
+    case 'I': return 1;
+    default: return 0;
+  }
+};
+
+const getColor = (code: string) => {
+  switch (code) {
+    case 'C': return '#f14c4c'; // Conflict Red
+    case 'M': return '#e2c08d'; // Modified Yellow/Amber
+    case 'R': return '#4ec9b0'; // Renamed Teal
+    case 'A': return '#73c991'; // Added Green
+    case 'D': return '#f14c4c'; // Deleted Red
+    case 'U': return '#73c991'; // Untracked Green
+    case 'I': return '#8c8c8c'; // Ignored Grey
+    default: return '#cccccc';
+  }
+};
+
+const getFileLabel = (code: string) => {
+  switch (code) {
+    case 'C': return 'C — Merge Conflict';
+    case 'M': return 'M — Modified';
+    case 'R': return 'R — Renamed';
+    case 'A': return 'A — Added';
+    case 'D': return 'D — Deleted';
+    case 'U': return 'U — Untracked';
+    case 'I': return 'I — Ignored';
+    default: return '';
+  }
+};
+
+const getFolderLabel = (code: string) => {
+  switch (code) {
+    case 'C': return 'Contains conflicted files';
+    case 'M': return 'Contains modified files';
+    case 'R': return 'Contains renamed files';
+    case 'A': return 'Contains added files';
+    case 'D': return 'Contains deleted files';
+    case 'U': return 'Contains untracked files';
+    case 'I': return 'Contains ignored files';
+    default: return 'Contains Git changes';
+  }
 };
 
 export function buildGitDecorationMap(
@@ -29,58 +85,6 @@ export function buildGitDecorationMap(
   }
 
   const repoRoot = normalizePath(gitStatus.repositoryRoot || workspacePath || '');
-
-  const getPriority = (code: string) => {
-    switch (code) {
-      case 'C': return 7;
-      case 'M': return 6;
-      case 'R': return 5;
-      case 'A': return 4;
-      case 'D': return 3;
-      case 'U': return 2;
-      case 'I': return 1;
-      default: return 0;
-    }
-  };
-
-  const getColor = (code: string) => {
-    switch (code) {
-      case 'C': return '#f14c4c'; // Conflict Red
-      case 'M': return '#e2c08d'; // Modified Yellow/Amber
-      case 'R': return '#4ec9b0'; // Renamed Teal
-      case 'A': return '#73c991'; // Added Green
-      case 'D': return '#f14c4c'; // Deleted Red
-      case 'U': return '#73c991'; // Untracked Green
-      case 'I': return '#8c8c8c'; // Ignored Grey
-      default: return '#cccccc';
-    }
-  };
-
-  const getFileLabel = (code: string) => {
-    switch (code) {
-      case 'C': return 'C — Merge Conflict';
-      case 'M': return 'M — Modified';
-      case 'R': return 'R — Renamed';
-      case 'A': return 'A — Added';
-      case 'D': return 'D — Deleted';
-      case 'U': return 'U — Untracked';
-      case 'I': return 'I — Ignored';
-      default: return '';
-    }
-  };
-
-  const getFolderLabel = (code: string) => {
-    switch (code) {
-      case 'C': return 'Contains conflicted files';
-      case 'M': return 'Contains modified files';
-      case 'R': return 'Contains renamed files';
-      case 'A': return 'Contains added files';
-      case 'D': return 'Contains deleted files';
-      case 'U': return 'Contains untracked files';
-      case 'I': return 'Contains ignored files';
-      default: return 'Contains Git changes';
-    }
-  };
 
   const conflictsSet = new Set(
     (gitStatus.conflicts || []).map((c) => normalizePath(c))
@@ -95,17 +99,17 @@ export function buildGitDecorationMap(
 
     if (conflictsSet.has(relPath) || /U/.test(f.status) || f.status === 'AA' || f.status === 'DD') {
       code = 'C';
-    } else if (f.untracked || f.status === '??') {
+    } else if (f.untracked || f.status === '??' || f.status?.startsWith('?')) {
       code = 'U';
     } else if (f.status === '!!') {
       code = 'I';
     } else if (f.stagedStatus === 'R' || f.unstagedStatus === 'R') {
       code = 'R';
-    } else if (f.stagedStatus === 'A') {
+    } else if (f.stagedStatus === 'A' || f.unstagedStatus === 'A') {
       code = 'A';
     } else if (f.stagedStatus === 'D' || f.unstagedStatus === 'D') {
       code = 'D';
-    } else if (f.stagedStatus === 'M' || f.unstagedStatus === 'M') {
+    } else if (f.stagedStatus === 'M' || f.unstagedStatus === 'M' || f.stagedStatus === 'T' || f.unstagedStatus === 'T') {
       code = 'M';
     }
 
@@ -153,6 +157,56 @@ export function buildGitDecorationMap(
   }
 
   return map;
+}
+
+export function getGitDecorationForItem(
+  item: FileItem,
+  gitDecorationMap: Map<string, GitDecoration>,
+  repoRootPath?: string | null
+): GitDecoration | null {
+  if (!gitDecorationMap || gitDecorationMap.size === 0) return null;
+
+  const normPath = normalizePath(item.path || '');
+  const normId = normalizePath(item.id || '');
+
+  let dec = gitDecorationMap.get(normPath) || gitDecorationMap.get(normId);
+  if (dec) return dec;
+
+  let relPath = '';
+  if (repoRootPath) {
+    const repoRoot = normalizePath(repoRootPath);
+    if (normPath.startsWith(repoRoot + '/')) {
+      relPath = normPath.slice(repoRoot.length + 1);
+      dec = gitDecorationMap.get(relPath);
+      if (dec) return dec;
+    } else if (normId.startsWith(repoRoot + '/')) {
+      relPath = normId.slice(repoRoot.length + 1);
+      dec = gitDecorationMap.get(relPath);
+      if (dec) return dec;
+    }
+  }
+
+  // Inherit Untracked ('U') or Ignored ('I') status from parent folders
+  const pathToSearch = normPath || (repoRootPath && relPath ? `${normalizePath(repoRootPath)}/${relPath}` : '');
+  if (pathToSearch) {
+    const segments = pathToSearch.split('/').filter(Boolean);
+    let parentPath = '';
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      parentPath = parentPath ? `${parentPath}/${segments[i]}` : segments[i];
+      const parentDec = gitDecorationMap.get(parentPath);
+      if (parentDec && (parentDec.code === 'U' || parentDec.code === 'I')) {
+        return {
+          code: parentDec.code,
+          color: parentDec.color,
+          label: parentDec.code === 'U' ? (item.type === 'folder' ? 'Contains untracked files' : 'U — Untracked') : (item.type === 'folder' ? 'Contains ignored files' : 'I — Ignored'),
+          priority: parentDec.priority,
+          isFolder: item.type === 'folder',
+        };
+      }
+    }
+  }
+
+  return null;
 }
 
 export function injectDeletedGitNodes(

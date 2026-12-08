@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Settings as SettingsCog } from "lucide-react";
 import SettingsSearch, { SettingsFilterMode } from "./SettingsSearch";
 import SettingsSidebar, { SettingsScopeTab } from "./SettingsSidebar";
@@ -9,6 +9,7 @@ import {
   SettingDefinition,
   getSettingsForCategory,
   searchSettings,
+  supportsWorkspaceScope,
 } from "../schema/settingsSchema";
 import { SettingsStore } from "../store/SettingsStore";
 import { useModifiedSettingIds } from "../store/useSettingsStore";
@@ -25,6 +26,17 @@ const SettingsEditor: React.FC<SettingsEditorProps> = ({ onOpenJson }) => {
   const [filterMode, setFilterMode] = useState<SettingsFilterMode>("all");
   const modifiedIds = useModifiedSettingIds();
 
+  useEffect(() => {
+    const handleOpenNotificationSettings = () => {
+      setQuery("");
+      setActiveScope("user");
+      setActiveCategory("notifications");
+    };
+    window.addEventListener("openNotificationSettings", handleOpenNotificationSettings);
+    return () =>
+      window.removeEventListener("openNotificationSettings", handleOpenNotificationSettings);
+  }, []);
+
   const groupedResults = useMemo(() => {
     let base: SettingDefinition[];
     if (query.trim()) {
@@ -34,11 +46,16 @@ const SettingsEditor: React.FC<SettingsEditorProps> = ({ onOpenJson }) => {
     }
 
     if (filterMode === "modified") {
-      base = base.filter((s) => modifiedIds.includes(s.id));
+      base = base.filter((s) => activeScope === "workspace"
+        ? SettingsStore.isModified(s.id, "workspace")
+        : modifiedIds.includes(s.id));
     } else if (filterMode === "user") {
       base = base.filter((s) => SettingsStore.getScope(s.id) === "user");
     } else if (filterMode === "workspace") {
-      base = base.filter((s) => SettingsStore.getScope(s.id) === "workspace");
+      base = base.filter((s) => supportsWorkspaceScope(s));
+    }
+    if (activeScope === "workspace") {
+      base = base.filter(supportsWorkspaceScope);
     }
 
     if (!query.trim()) {
@@ -55,7 +72,7 @@ const SettingsEditor: React.FC<SettingsEditorProps> = ({ onOpenJson }) => {
       categoryLabel: c.label,
       items: byCategory.get(c.id) ?? [],
     }));
-  }, [query, activeCategory, filterMode, modifiedIds]);
+  }, [query, activeCategory, activeScope, filterMode, modifiedIds]);
 
   const totalResults = groupedResults.reduce((n, g) => n + g.items.length, 0);
   const activeCategoryLabel =
@@ -118,6 +135,7 @@ const SettingsEditor: React.FC<SettingsEditorProps> = ({ onOpenJson }) => {
                 title={group.categoryLabel ?? activeCategoryLabel}
                 settings={group.items}
                 highlightQuery={query}
+                scope={activeScope}
               />
             ))
           )}

@@ -1,152 +1,265 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Send, Smile, X, Paperclip, Mic } from 'lucide-react';
+import React, { useEffect, useRef, useState } from "react";
+import { Loader2, Paperclip, Send, Smile, X } from "lucide-react";
+import { collaborationApi } from "../services/collaborationApi";
 
 interface ChatInputProps {
-  onSend: (content: string) => void;
+  roomId: string;
+  onSend: (
+    content: string,
+    parentId?: string | null,
+    messageType?: "chat" | "announcement" | "attachment",
+  ) => Promise<void>;
   onTyping?: (isTyping: boolean) => void;
   replyToId?: string | null;
 }
 
-const ChatInput: React.FC<ChatInputProps> = ({ onSend, onTyping, replyToId }) => {
-  const [content, setContent] = useState('');
+const chatDrafts = new Map<string, string>();
+const commonEmojis = [
+  "😊", "😂", "❤️", "👍", "🎉", "🔥", "✨", "🚀", "💪", "🙏", "😅", "🤔",
+  "👀", "💀", "🥺", "😍", "🤩", "😎", "🙌", "💯", "🌟", "⭐", "🌈", "🎯",
+];
+
+const ChatInput: React.FC<ChatInputProps> = ({
+  roomId,
+  onSend,
+  onTyping,
+  replyToId,
+}) => {
+  const [content, setContent] = useState(() => chatDrafts.get(roomId) || "");
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const emojiPickerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-      textareaRef.current.style.height = Math.min(textareaRef.current.scrollHeight, 80) + 'px';
-    }
+    setContent(chatDrafts.get(roomId) || "");
+    setSendError(null);
+  }, [roomId]);
+
+  useEffect(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    textarea.style.height = "auto";
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 100)}px`;
   }, [content]);
 
   useEffect(() => {
+    if (content) chatDrafts.set(roomId, content);
+    else chatDrafts.delete(roomId);
+  }, [content, roomId]);
+
+  useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
-      if (emojiPickerRef.current && !emojiPickerRef.current.contains(event.target as Node)) {
+      if (
+        emojiPickerRef.current &&
+        !emojiPickerRef.current.contains(event.target as Node)
+      ) {
         setShowEmojiPicker(false);
       }
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const handleSubmit = () => {
-    const trimmedContent = content.trim();
-    if (!trimmedContent) {
-      console.warn('⚠️ Cannot send empty message');
+  useEffect(
+    () => () => {
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      onTyping?.(false);
+    },
+    [onTyping],
+  );
+
+  const handleSubmit = async () => {
+    const text = content.trim();
+    if (!text || isSending) return;
+    if (text.length > 10000) {
+      setSendError("Messages are limited to 10,000 characters.");
       return;
     }
-    
-    console.log('📤 ChatInput sending:', trimmedContent);
-    onSend(trimmedContent);
-    setContent('');
-    setShowEmojiPicker(false);
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
+
+    setIsSending(true);
+    setSendError(null);
+    try {
+      await onSend(text, replyToId);
+      setContent("");
+      setShowEmojiPicker(false);
+      onTyping?.(false);
+      if (textareaRef.current) textareaRef.current.style.height = "auto";
+    } catch (error) {
+      setSendError(
+        error instanceof Error ? error.message : "Message could not be sent.",
+      );
+    } finally {
+      setIsSending(false);
     }
-    if (onTyping) onTyping(false);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSubmit();
+  const handleAttachmentSend = async () => {
+    if (!selectedFile || isUploading) return;
+    if (selectedFile.size > 10 * 1024 * 1024) {
+      setSendError("Files are limited to 10 MB.");
+      return;
+    }
+
+    setIsUploading(true);
+    setUploadProgress(0);
+    setSendError(null);
+    let uploadedAttachmentId: string | null = null;
+    try {
+      const attachment = await collaborationApi.uploadChatAttachment(
+        roomId,
+        selectedFile,
+        setUploadProgress,
+      );
+      uploadedAttachmentId = attachment.id;
+      await onSend(
+        JSON.stringify({ attachmentId: attachment.id, caption: content.trim() }),
+        replyToId,
+        "attachment",
+      );
+      setContent("");
+      setSelectedFile(null);
+      onTyping?.(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    } catch (error) {
+      if (uploadedAttachmentId) {
+        try {
+          await collaborationApi.discardChatAttachment(roomId, uploadedAttachmentId);
+        } catch (cleanupError) {
+          console.error("Could not remove unsent chat attachment:", cleanupError);
+        }
+      }
+      setSendError(
+        error instanceof Error ? error.message : "Attachment could not be sent.",
+      );
+    } finally {
+      setIsUploading(false);
     }
   };
 
-  const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const newContent = e.target.value;
-    setContent(newContent);
-    
-    if (onTyping) {
-      if (typingTimeoutRef.current) {
-        clearTimeout(typingTimeoutRef.current);
-      }
-      
-      if (newContent.trim().length > 0) {
-        onTyping(true);
-        
-        typingTimeoutRef.current = setTimeout(() => {
-          onTyping(false);
-        }, 2000);
-      } else {
-        onTyping(false);
-      }
+  const handleChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const value = event.target.value;
+    setContent(value);
+    setSendError(null);
+    if (!value.trim()) {
+      onTyping?.(false);
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      return;
     }
+
+    onTyping?.(true);
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+    typingTimeoutRef.current = setTimeout(() => onTyping?.(false), 2000);
   };
 
   const insertEmoji = (emoji: string) => {
-    const cursorPos = textareaRef.current?.selectionStart || content.length;
-    const newContent = content.slice(0, cursorPos) + emoji + content.slice(cursorPos);
-    setContent(newContent);
-    textareaRef.current?.focus();
-    setTimeout(() => {
-      if (textareaRef.current) {
-        const newPos = cursorPos + emoji.length;
-        textareaRef.current.selectionStart = newPos;
-        textareaRef.current.selectionEnd = newPos;
-      }
-    }, 10);
+    const textarea = textareaRef.current;
+    const cursor = textarea?.selectionStart ?? content.length;
+    const value = `${content.slice(0, cursor)}${emoji}${content.slice(cursor)}`;
+    setContent(value);
+    textarea?.focus();
+    requestAnimationFrame(() => {
+      if (!textareaRef.current) return;
+      const position = cursor + emoji.length;
+      textareaRef.current.setSelectionRange(position, position);
+    });
   };
 
-  const commonEmojis = [
-    '😊', '😂', '❤️', '👍', '🎉', '🔥', '✨', '🚀',
-    '💪', '🙏', '😅', '🤔', '👀', '💀', '🥺', '😍',
-    '🤩', '😎', '🙌', '💯', '🌟', '⭐', '🌈', '🎯'
-  ];
-
   return (
-    <div className="border-t border-border bg-card p-2 flex-shrink-0">
-      {replyToId && (
-        <div className="flex items-center justify-between mb-1.5 px-2 py-0.5 bg-[#252526] rounded text-[9px] text-secondary/40">
-          <span>Replying to message</span>
-          <button className="text-secondary/30 hover:text-secondary">
-            <X size={12} />
-          </button>
+    <div className="flex-shrink-0 border-t border-border bg-card p-2">
+      {selectedFile && (
+        <div className="mb-2 flex items-center gap-2 rounded-md bg-btn-hover px-2 py-1 text-[10px] text-secondary">
+          <Paperclip size={12} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{selectedFile.name}</span>
+          {isUploading && <span>{uploadProgress}%</span>}
+          {!isUploading && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedFile(null);
+                if (fileInputRef.current) fileInputRef.current.value = "";
+              }}
+              aria-label="Remove attachment"
+              className="rounded p-0.5 hover:bg-black/20"
+            >
+              <X size={12} />
+            </button>
+          )}
         </div>
       )}
-      
       <div className="flex items-end gap-2">
-        <div className="flex-1 relative">
+        <div className="relative min-w-0 flex-1">
           <textarea
             ref={textareaRef}
             value={content}
             onChange={handleChange}
-            onKeyDown={handleKeyDown}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                void handleSubmit();
+              }
+            }}
             placeholder="Type a message..."
+            aria-label="Message"
             rows={1}
-            className="w-full bg-btn-hover rounded-xl px-3 py-2 text-sm text-primary placeholder-secondary/40 outline-none border border-transparent focus:border-primary/30 resize-none min-h-[40px] max-h-[80px] transition-colors"
+            maxLength={10000}
+            className="max-h-[100px] min-h-[40px] w-full resize-none rounded-lg border border-transparent bg-btn-hover px-3 py-2 text-sm text-primary outline-none transition-colors placeholder:text-secondary/40 focus:border-primary/30"
           />
+          <div className="pointer-events-none absolute bottom-1 right-2 text-[8px] text-secondary/30">
+            {content.length}/10000
+          </div>
         </div>
 
-        <div className="flex items-center gap-1 flex-shrink-0 pb-0.5">
-          {/* Attachment Button */}
+        <div className="flex flex-shrink-0 items-center gap-1 pb-0.5">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.zip,.txt,.md,.js,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.css,.html,.json,.sql,.xml,.yml,.yaml,.log"
+            className="hidden"
+            aria-label="Choose chat attachment"
+            onChange={(event) => {
+              const file = event.target.files?.[0] || null;
+              setSelectedFile(file);
+              setSendError(null);
+            }}
+          />
           <button
-            className="p-2 rounded-full hover:bg-btn-hover transition-colors text-secondary/40 hover:text-secondary"
-            title="Attach file"
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isUploading}
+            className="rounded-full p-2 text-secondary/50 transition-colors hover:bg-btn-hover hover:text-secondary disabled:opacity-40"
+            title="Attach a file (10 MB max)"
+            aria-label="Attach a file"
           >
-            <Paperclip size={18} />
+            <Paperclip size={17} />
           </button>
-
-          {/* Emoji Button */}
           <div className="relative" ref={emojiPickerRef}>
             <button
-              onClick={() => setShowEmojiPicker(!showEmojiPicker)}
-              className="p-2 rounded-full hover:bg-btn-hover transition-colors text-secondary/40 hover:text-secondary"
+              type="button"
+              onClick={() => setShowEmojiPicker((shown) => !shown)}
+              className="rounded-full p-2 text-secondary/50 transition-colors hover:bg-btn-hover hover:text-secondary"
               title="Emoji"
+              aria-label="Emoji picker"
+              aria-expanded={showEmojiPicker}
             >
-              <Smile size={20} />
+              <Smile size={18} />
             </button>
-
             {showEmojiPicker && (
-              <div className="absolute bottom-full right-0 mb-1 bg-[#252526] border border-border rounded-lg shadow-xl p-2 w-[240px] max-h-[200px] overflow-y-auto z-50">
+              <div className="absolute bottom-full right-0 z-50 mb-1 max-h-[200px] w-[220px] overflow-y-auto rounded-lg border border-border bg-[#252526] p-2 shadow-xl">
                 <div className="flex flex-wrap gap-1">
                   {commonEmojis.map((emoji) => (
                     <button
                       key={emoji}
+                      type="button"
                       onClick={() => insertEmoji(emoji)}
-                      className="p-1.5 rounded hover:bg-btn-hover transition-colors text-lg hover:scale-110 transform transition-transform"
+                      className="transform rounded p-1.5 text-lg transition-transform hover:scale-110 hover:bg-btn-hover"
+                      aria-label={`Insert ${emoji}`}
                     >
                       {emoji}
                     </button>
@@ -155,22 +268,27 @@ const ChatInput: React.FC<ChatInputProps> = ({ onSend, onTyping, replyToId }) =>
               </div>
             )}
           </div>
-
-          {/* Send Button */}
           <button
-            onClick={handleSubmit}
-            disabled={!content.trim()}
-            className={`p-2 rounded-full transition-all duration-150 ${
-              content.trim()
-                ? 'bg-primary hover:bg-primary/80 text-white hover:scale-105 active:scale-95 shadow-lg shadow-primary/20'
-                : 'bg-btn-hover text-secondary/30 cursor-not-allowed'
+            type="button"
+            onClick={() => selectedFile ? void handleAttachmentSend() : void handleSubmit()}
+            disabled={isUploading || (selectedFile ? false : !content.trim() || isSending)}
+            className={`rounded-full p-2 transition-all duration-150 ${
+              (selectedFile || content.trim()) && !isSending && !isUploading
+                ? "bg-primary text-white shadow-lg shadow-primary/20 hover:scale-105 hover:bg-primary/80 active:scale-95"
+                : "cursor-not-allowed bg-btn-hover text-secondary/30"
             }`}
-            title="Send"
+            title={isUploading ? "Uploading..." : isSending ? "Sending..." : selectedFile ? "Send attachment" : "Send"}
+            aria-label={selectedFile ? "Send attachment" : "Send message"}
           >
-            <Send size={18} />
+            {isUploading ? <Loader2 size={18} className="animate-spin" /> : <Send size={18} className={isSending ? "animate-pulse" : ""} />}
           </button>
         </div>
       </div>
+      {sendError && (
+        <div role="alert" className="mt-1 px-1 text-[10px] text-red-400">
+          {sendError}
+        </div>
+      )}
     </div>
   );
 };

@@ -63,6 +63,20 @@ export const RoomModel = {
     );
   },
 
+  async findRoomHistoryByUserId(userId) {
+    return await getAll(
+      `SELECT r.*, MAX(COALESCE(p.last_active, p.joined_at, r.updated_at)) AS last_visited_at
+       FROM collaboration_rooms r
+       LEFT JOIN room_participants p
+         ON p.room_id = r.id AND p.user_id = $1
+       WHERE r.is_active = true
+         AND (r.owner_id = $1 OR p.user_id = $1)
+       GROUP BY r.id
+       ORDER BY last_visited_at DESC`,
+      [userId],
+    );
+  },
+
   async update(id, data) {
     const fields = [];
     const values = [];

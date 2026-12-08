@@ -12,13 +12,17 @@ import {
   TerminalSquare,
 } from "lucide-react";
 import { CommandRegistry } from "./CommandRegistry";
-import { openEditor } from "../components/ide/EditorManager/EditorTabManager";
+import {
+  openEditor,
+  openExtensionsView,
+} from "../components/ide/EditorManager/EditorTabManager";
 import { ThemePickerController } from "../modules/theme-manager";
 import { SettingsStore } from "../modules/settings";
 
 interface CoreCommandCallbacks {
   toggleSidebar: () => void;
   toggleTerminal: () => void;
+  newTerminal: () => void;
   /**
    * Called before requesting any Settings/Profiles/etc. editor page.
    * IDEWorkspace uses this to switch away from the Collaboration page
@@ -41,6 +45,7 @@ interface CoreCommandCallbacks {
 export function useRegisterCoreCommands({
   toggleSidebar,
   toggleTerminal,
+  newTerminal,
   exitCollaborationView,
 }: CoreCommandCallbacks) {
   useEffect(() => {
@@ -57,7 +62,7 @@ export function useRegisterCoreCommands({
         shortcut: "Ctrl+Shift+P",
         keybinding: "ctrl+shift+p",
         run: () => {
-          window.dispatchEvent(new CustomEvent('openCommandPalette'));
+          window.dispatchEvent(new CustomEvent('toggleCommandPalette'));
         },
       },
       {
@@ -92,6 +97,7 @@ export function useRegisterCoreCommands({
         category: "Preferences",
         icon: Keyboard,
         shortcut: "Ctrl+K Ctrl+S",
+        keybinding: "ctrl+k ctrl+s",
         run: () => openEditorPage("keyboardShortcuts"),
       },
       {
@@ -101,7 +107,10 @@ export function useRegisterCoreCommands({
         icon: Blocks,
         shortcut: "Ctrl+Shift+X",
         keybinding: "ctrl+shift+x",
-        run: () => openEditorPage("extensions"),
+        run: () => {
+          exitCollaborationView?.();
+          openExtensionsView();
+        },
       },
       {
         id: "workbench.action.openSnippets",
@@ -165,6 +174,14 @@ export function useRegisterCoreCommands({
         run: () => toggleTerminal(),
       },
       {
+        id: "workbench.action.terminal.new",
+        title: "Create New Terminal",
+        category: "Terminal",
+        shortcut: "Ctrl+Shift+`",
+        keybinding: "ctrl+shift+`",
+        run: () => newTerminal(),
+      },
+      {
         id: "workbench.action.toggleMinimap",
         title: "View: Toggle Minimap",
         category: "View",
@@ -196,5 +213,5 @@ export function useRegisterCoreCommands({
     // the latest closures (toggleSidebar/toggleTerminal/exitCollaborationView
     // come from state in IDEWorkspace and are wrapped in useCallback there).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [toggleSidebar, toggleTerminal, exitCollaborationView]);
+  }, [toggleSidebar, toggleTerminal, newTerminal, exitCollaborationView]);
 }

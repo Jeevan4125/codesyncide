@@ -13,6 +13,7 @@ import {
 export interface FormattingUiHooks {
   onFormattingStart?: (filePath: string) => void;
   onFormattingEnd?: (filePath: string) => void;
+  onFormattingComplete?: (filePath: string, changed: boolean) => void;
   onFormattingError?: (filePath: string, message: string) => void;
 }
 
@@ -53,12 +54,18 @@ async function resolveFormatContext(model: monacoEditor.editor.ITextModel) {
   const descriptor = getParserDescriptor(language);
 
   if (!descriptor) {
-    // Requirement: fall back safely if a language is unsupported.
+    reportError(filePath, `Prettier does not support ${fileName}.`);
     return null;
   }
 
-  const options = await loadPrettierConfigForFile(filePath);
-  return { filePath, descriptor, options };
+  try {
+    const options = await loadPrettierConfigForFile(filePath);
+    return { filePath, descriptor, options };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    reportError(filePath, `Could not load Prettier configuration: ${message}`);
+    return null;
+  }
 }
 
 function reportError(filePath: string, message: string) {
@@ -97,7 +104,11 @@ function registerDocumentFormattingProviders(
             reportError(filePath, result.error ?? "Formatting failed.");
             return [];
           }
-          if (result.formatted === code) return [];
+          if (result.formatted === code) {
+            uiHooks.onFormattingComplete?.(filePath, false);
+            return [];
+          }
+          uiHooks.onFormattingComplete?.(filePath, true);
           return buildFullReplaceEdit(model, result.formatted);
         } finally {
           if (isLarge) uiHooks.onFormattingEnd?.(filePath);
@@ -148,7 +159,11 @@ function registerRangeFormattingProviders(
           reportError(filePath, result.error ?? "Formatting failed.");
           return [];
         }
-        if (result.formatted === code) return [];
+        if (result.formatted === code) {
+          uiHooks.onFormattingComplete?.(filePath, false);
+          return [];
+        }
+        uiHooks.onFormattingComplete?.(filePath, true);
 
         // Prettier's rangeStart/rangeEnd returns a full document string
         // with only the requested span reformatted, so we still replace

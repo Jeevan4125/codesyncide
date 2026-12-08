@@ -2,15 +2,16 @@
 
 import React, { useState, useCallback, useEffect, useRef, useMemo, memo } from 'react';
 import {
-  Search, X, File, FolderTree, ChevronRight, ChevronDown,
-  FileCode, FileText, FileJson, FileImage, FileVideo,
-  FileArchive, Settings, Package,
+  Search, X, ChevronRight, ChevronDown,
   Sparkles, SortAsc, SortDesc, Replace,
-  Loader2, Globe as GlobeIcon,
+  Loader2,
   RefreshCw, ChevronsDownUp, FilePlus2, AlignJustify,
   MoreHorizontal, CaseSensitive, WholeWord, Regex,
   FolderInput, FolderX,
 } from 'lucide-react';
+import { getFileIcon, getFolderIcon } from '../../utils/fileIcons';
+import { useIconThemeId } from '../../modules/theme-manager';
+import type { IconThemeId } from '../../modules/theme-manager/types';
 
 interface SearchMatch {
   line: number;
@@ -46,32 +47,12 @@ interface SearchPanelProps {
 }
 
 // Memoized file icon component
-const FileIcon = memo(({ filename, size = 14 }: { filename: string; size?: number }) => {
-  const ext = filename.split('.').pop()?.toLowerCase() || '';
-  const iconProps = { size, className: 'flex-shrink-0' };
-
-  if (['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs'].includes(ext)) return <FileCode {...iconProps} className="text-yellow-500 flex-shrink-0" />;
-  if (['py', 'pyw', 'pyx'].includes(ext)) return <FileCode {...iconProps} className="text-blue-500 flex-shrink-0" />;
-  if (['java', 'class', 'jar'].includes(ext)) return <FileCode {...iconProps} className="text-red-500 flex-shrink-0" />;
-  if (['go', 'mod'].includes(ext)) return <FileCode {...iconProps} className="text-cyan-500 flex-shrink-0" />;
-  if (['rs'].includes(ext)) return <FileCode {...iconProps} className="text-orange-500 flex-shrink-0" />;
-  if (['rb'].includes(ext)) return <FileCode {...iconProps} className="text-red-500 flex-shrink-0" />;
-  if (['php'].includes(ext)) return <FileCode {...iconProps} className="text-purple-500 flex-shrink-0" />;
-  if (['swift'].includes(ext)) return <FileCode {...iconProps} className="text-orange-500 flex-shrink-0" />;
-  if (['kt', 'kts'].includes(ext)) return <FileCode {...iconProps} className="text-purple-500 flex-shrink-0" />;
-  if (['c', 'cpp', 'h', 'hpp', 'cc', 'cxx'].includes(ext)) return <FileCode {...iconProps} className="text-blue-500 flex-shrink-0" />;
-  if (['cs'].includes(ext)) return <FileCode {...iconProps} className="text-purple-500 flex-shrink-0" />;
-  if (['html', 'htm', 'xhtml'].includes(ext)) return <GlobeIcon {...iconProps} className="text-orange-500 flex-shrink-0" />;
-  if (['css', 'scss', 'sass', 'less', 'styl'].includes(ext)) return <FileCode {...iconProps} className="text-pink-500 flex-shrink-0" />;
-  if (['json', 'xml', 'yaml', 'yml', 'toml'].includes(ext)) return <FileJson {...iconProps} className="text-yellow-500 flex-shrink-0" />;
-  if (['sql', 'db', 'sqlite'].includes(ext)) return <FileText {...iconProps} className="text-blue-500 flex-shrink-0" />;
-  if (['md', 'markdown', 'txt', 'text'].includes(ext)) return <FileText {...iconProps} className="text-gray-400 flex-shrink-0" />;
-  if (['jpg', 'jpeg', 'png', 'gif', 'bmp', 'svg', 'webp', 'ico'].includes(ext)) return <FileImage {...iconProps} className="text-green-500 flex-shrink-0" />;
-  if (['mp4', 'webm', 'avi', 'mov', 'wmv', 'flv', 'mkv'].includes(ext)) return <FileVideo {...iconProps} className="text-purple-500 flex-shrink-0" />;
-  if (['zip', 'rar', '7z', 'tar', 'gz', 'bz2'].includes(ext)) return <FileArchive {...iconProps} className="text-yellow-500 flex-shrink-0" />;
-  if (['env', 'conf', 'config', 'ini', 'cfg'].includes(ext)) return <Settings {...iconProps} className="text-gray-400 flex-shrink-0" />;
-  if (['lock'].includes(ext)) return <Package {...iconProps} className="text-gray-400 flex-shrink-0" />;
-  return <File {...iconProps} className="text-secondary/50 flex-shrink-0" />;
+const FileIcon = memo(({ filename, size = 14, themeId }: {
+  filename: string;
+  size?: number;
+  themeId: IconThemeId;
+}) => {
+  return getFileIcon(filename, themeId, size);
 });
 
 FileIcon.displayName = 'FileIcon';
@@ -138,9 +119,9 @@ const SearchResultItem = memo(({
   onResultClick, 
   onReplaceSingle, 
   onFileSelect, 
-  onClose,
   getFolderChildren,
-  formatPath
+  formatPath,
+  iconThemeId,
 }: any) => {
   const children = result.type === 'folder' ? getFolderChildren(result.path) : [];
   const hasMatches = !!result.matchCount && result.matchCount > 0;
@@ -163,12 +144,12 @@ const SearchResultItem = memo(({
                 <ChevronRight size={12} className="text-secondary" />
               )}
             </span>
-            <FolderTree size={14} className="text-yellow-500 flex-shrink-0" />
+            {getFolderIcon(result.name, isExpanded, iconThemeId, 14)}
           </>
         ) : (
           <>
             <span className="flex-shrink-0 w-3" />
-            <FileIcon filename={result.name} size={14} />
+            <FileIcon filename={result.name} size={14} themeId={iconThemeId} />
           </>
         )}
         <div className="flex-1 min-w-0">
@@ -217,7 +198,6 @@ const SearchResultItem = memo(({
               className="px-2 py-0.5 text-[9px] text-secondary/70 hover:bg-btn-hover rounded transition-colors cursor-pointer flex items-center gap-2"
               onClick={() => {
                 onFileSelect?.(result.path);
-                onClose?.();
               }}
             >
               <span className="text-secondary/30 flex-shrink-0">{match.line}</span>
@@ -245,15 +225,14 @@ const SearchResultItem = memo(({
               onClick={() => {
                 if (child.type === 'file') {
                   onFileSelect?.(child.path);
-                  onClose?.();
                 }
               }}
               className="w-full text-left px-2 py-1 rounded hover:bg-btn-hover transition-colors group flex items-center gap-2"
             >
               {child.type === 'folder' ? (
-                <FolderTree size={12} className="text-yellow-500 flex-shrink-0" />
+                getFolderIcon(child.name, false, iconThemeId, 12)
               ) : (
-                <FileIcon filename={child.name} size={12} />
+                <FileIcon filename={child.name} size={12} themeId={iconThemeId} />
               )}
               <span className="text-[10px] text-secondary/70 truncate flex-1">
                 {child.name}
@@ -290,6 +269,7 @@ const SearchPanel: React.FC<SearchPanelProps> = ({
   initialShowReplace = false,
   onOpenNewSearchEditor,
 }) => {
+  const iconThemeId = useIconThemeId();
   // State - split into logical groups
   const [searchTerm, setSearchTerm] = useState('');
   const [replaceTerm, setReplaceTerm] = useState('');
@@ -676,14 +656,13 @@ const SearchPanel: React.FC<SearchPanelProps> = ({
           const result = filteredResults[selectedResult];
           if (result && result.type === 'file' && onFileSelect) {
             onFileSelect(result.path);
-            if (onClose) onClose();
           }
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, filteredResults, selectedResult, onFileSelect, onClose]);
+  }, [isOpen, filteredResults, selectedResult, onFileSelect]);
 
   // Scroll to selected result
   useEffect(() => {
@@ -697,7 +676,6 @@ const SearchPanel: React.FC<SearchPanelProps> = ({
   const handleResultClick = useCallback((result: SearchResult) => {
     if (result.type === 'file' && onFileSelect) {
       onFileSelect(result.path);
-      if (onClose) onClose();
     } else {
       setExpandedResults(prev => {
         const next = new Set(prev);
@@ -706,7 +684,7 @@ const SearchPanel: React.FC<SearchPanelProps> = ({
         return next;
       });
     }
-  }, [onFileSelect, onClose]);
+  }, [onFileSelect]);
 
   const handleClearSearch = useCallback(() => {
     searchTokenRef.current++;
@@ -955,6 +933,7 @@ const SearchPanel: React.FC<SearchPanelProps> = ({
                 <Search size={13} className="text-secondary/40 flex-shrink-0" />
               )}
               <input
+                data-search-focus="true"
                 ref={searchInputRef}
                 type="text"
                 value={searchTerm}
@@ -1267,9 +1246,9 @@ const SearchPanel: React.FC<SearchPanelProps> = ({
                       onResultClick={handleResultClick}
                       onReplaceSingle={handleReplaceSingle}
                       onFileSelect={onFileSelect}
-                      onClose={onClose}
                       getFolderChildren={getFolderChildren}
                       formatPath={formatPath}
+                      iconThemeId={iconThemeId}
                     />
                   );
                 })}

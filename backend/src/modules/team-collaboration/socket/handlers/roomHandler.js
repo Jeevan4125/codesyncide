@@ -1,10 +1,14 @@
 import { RoomService } from "../../services/RoomService.js";
 import { ParticipantModel } from "../../models/Participant.js";
 import { SOCKET_EVENTS } from "../../constants/index.js";
+import { ActivityModel } from "../../models/Activity.js";
+import { formatActivity } from "../../utils/formatters.js";
+import { SharedWorkspaceService } from "../../services/SharedWorkspaceService.js";
 
 export class RoomHandler {
-  constructor(io) {
+  constructor(io, documentHandler) {
     this.io = io;
+    this.documentHandler = documentHandler;
   }
 
   async handleCreate(socket, data, callback) {
@@ -21,6 +25,11 @@ export class RoomHandler {
       socket.join(room.id);
       socket.roomId = room.id;
       socket.roomData = { roomId: room.id, role: "owner" };
+      socket.data.roomId = room.id;
+      socket.data.participantId = room.participants?.find(
+        (participant) => participant.role === "owner",
+      )?.id;
+      await this.syncChatNotificationRooms?.(socket);
 
       console.log("✅ Room created and joined:", room.id);
 
@@ -56,6 +65,7 @@ export class RoomHandler {
 
       // Leave previous room if any
       if (socket.roomId && socket.roomId !== room.id) {
+        this.editorTypingHandler?.clearSocket(socket);
         socket.leave(socket.roomId);
         console.log("📤 Left previous room:", socket.roomId);
       }
@@ -67,19 +77,30 @@ export class RoomHandler {
       console.log("✅ Socket joined room:", room.id);
 
       // Store participant info
-      const participant = await ParticipantModel.findByRoomAndUser(
-        room.id,
-        userId,
-      );
+      const participant = userId
+        ? await ParticipantModel.findActiveByRoomAndUser(room.id, userId)
+        : await ParticipantModel.findActiveByRoomAndGuest(room.id, guestId);
       socket.roomData = {
         roomId: room.id,
         role: participant?.role || "viewer",
         participantId: participant?.id,
       };
+      socket.data.roomId = room.id;
+      socket.data.participantId = participant?.id;
+      await this.syncChatNotificationRooms?.(socket);
 
       console.log("✅ Participant info:", socket.roomData);
 
+      const activeFilePath = await SharedWorkspaceService.getActiveFile(room.id);
       callback({ success: true, data: room });
+      if (activeFilePath) {
+        socket.emit("shared-files:active", {
+          roomId: room.id,
+          filePath: activeFilePath,
+          participantId: null,
+          username: null,
+        });
+      }
 
       // Get updated participants
       const participants = await ParticipantModel.findByRoom(room.id);
@@ -107,6 +128,10 @@ export class RoomHandler {
         username,
         timestamp: new Date(),
       });
+      const recentActivity = await ActivityModel.findByRoom(room.id, 1);
+      if (recentActivity[0]) {
+        this.io.to(room.id).emit("room:activity", formatActivity(recentActivity[0]));
+      }
     } catch (error) {
       console.error("❌ Room join error:", error);
       callback({ success: false, message: error.message });
@@ -127,11 +152,16 @@ export class RoomHandler {
 
       console.log("📝 User leaving room:", roomId, username);
 
+      this.documentHandler?.clearSocketAwareness(socket, roomId);
+      this.editorTypingHandler?.clearSocket(socket);
       socket.leave(roomId);
       delete socket.roomId;
       delete socket.roomData;
+      delete socket.data.roomId;
+      delete socket.data.participantId;
 
       await RoomService.leaveRoom(roomId, userId, guestId, username);
+      await this.syncChatNotificationRooms?.(socket);
 
       // Get updated participants
       const participants = await ParticipantModel.findByRoom(roomId);
@@ -159,6 +189,10 @@ export class RoomHandler {
         username,
         timestamp: new Date(),
       });
+      const recentActivity = await ActivityModel.findByRoom(roomId, 1);
+      if (recentActivity[0]) {
+        this.io.to(roomId).emit("room:activity", formatActivity(recentActivity[0]));
+      }
 
       // If room is empty, close it
       if (participants.length === 0) {
@@ -177,6 +211,7 @@ export class RoomHandler {
     try {
       if (socket.roomId) {
         console.log("📝 Socket disconnected from room:", socket.roomId);
+        this.editorTypingHandler?.clearSocket(socket);
 
         // Update participant status to offline
         const userId = socket.userId;
@@ -222,6 +257,8 @@ export class RoomHandler {
         socket.leave(roomId);
         delete socket.roomId;
         delete socket.roomData;
+        delete socket.data.roomId;
+        delete socket.data.participantId;
       }
     } catch (error) {
       console.error("❌ Disconnect error:", error);

@@ -41,6 +41,15 @@ export const UserModel = {
     }
   },
 
+  async findPublicProfileById(id) {
+    const user = await getOne(
+      `SELECT id, full_name, username, is_verified, created_at
+       FROM users WHERE id = $1`,
+      [id],
+    );
+    return user || null;
+  },
+
   async findByEmail(email) {
     try {
       const user = await getOne(`SELECT * FROM users WHERE email = $1`, [

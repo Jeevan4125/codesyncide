@@ -6,11 +6,13 @@ import { formatKeybinding } from "../services/ShortcutResolver";
 interface ShortcutConflictDialogProps {
   conflicts: ResolvedShortcut[];
   onClose: () => void;
+  onReplace: () => void;
 }
 
 const ShortcutConflictDialog: React.FC<ShortcutConflictDialogProps> = ({
   conflicts,
   onClose,
+  onReplace,
 }) => {
   if (conflicts.length === 0) return null;
 
@@ -100,7 +102,18 @@ const ShortcutConflictDialog: React.FC<ShortcutConflictDialogProps> = ({
                 e.currentTarget.style.backgroundColor = "var(--vsc-button-background)";
               }}
             >
-              Close
+              Cancel
+            </button>
+            <button
+              onClick={onReplace}
+              className="px-4 py-1.5 rounded text-[13px] border transition-colors"
+              style={{
+                backgroundColor: "var(--vsc-button-background)",
+                borderColor: "var(--vsc-button-border)",
+                color: "var(--vsc-button-foreground)",
+              }}
+            >
+              Replace Conflicting Bindings
             </button>
           </div>
         </div>

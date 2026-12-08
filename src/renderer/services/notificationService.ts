@@ -24,14 +24,16 @@ class NotificationService {
     message: string,
     type: NotificationType,
     source?: string,
-    action?: CodeSyncNotification['action']
+    action?: CodeSyncNotification['action'],
+    playSound = true
   ): string {
     const id = useNotificationStore.getState().addNotification(
       title,
       message,
       type,
       source,
-      action
+      action,
+      playSound,
     );
 
     // Emit event for real-time updates
@@ -53,7 +55,8 @@ class NotificationService {
         label: 'Open Problems',
         type: 'NAVIGATE',
         payload: { target: 'problems-panel' },
-      }
+      },
+      false
     );
   }
 
@@ -94,7 +97,9 @@ class NotificationService {
       'File Saved',
       `${fileName} saved successfully.`,
       'success',
-      'Editor'
+      'Editor',
+      undefined,
+      false
     );
   }
 
@@ -123,7 +128,9 @@ class NotificationService {
       'Project Opened',
       `Opened project: ${projectName}`,
       'info',
-      'Workspace'
+      'Workspace',
+      undefined,
+      false
     );
   }
 

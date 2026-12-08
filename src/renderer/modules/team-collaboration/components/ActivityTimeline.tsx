@@ -44,7 +44,31 @@ const ActivityTimeline: React.FC = () => {
       case "leave":
         return `${activity.username} left the room`;
       case "file_change":
-        return `${activity.username} changed file: ${activity.details?.file || "unknown"}`;
+        if (activity.details?.action === "opened") {
+          return `${activity.username} opened ${activity.details.path}`;
+        }
+        if (activity.details?.action === "edited") {
+          return `${activity.username} edited ${activity.details.path}`;
+        }
+        if (activity.details?.action === "saved") {
+          return `${activity.username} saved ${activity.details.path}`;
+        }
+        if (activity.details?.action === "created_file") {
+          return `${activity.username} created ${activity.details.path}`;
+        }
+        if (activity.details?.action === "created_folder") {
+          return `${activity.username} created folder ${activity.details.path}`;
+        }
+        if (activity.details?.action === "renamed") {
+          return `${activity.username} renamed ${activity.details.from} to ${activity.details.to}`;
+        }
+        if (activity.details?.action === "deleted") {
+          return `${activity.username} deleted ${activity.details.path}`;
+        }
+        if (activity.details?.action === "shared_project_imported") {
+          return `${activity.username} shared a project`;
+        }
+        return `${activity.username} changed ${activity.details?.path || "a shared file"}`;
       case "cursor_move":
         return `${activity.username} moved cursor`;
       case "message_sent":
@@ -71,25 +95,7 @@ const ActivityTimeline: React.FC = () => {
     return `${days}d ago`;
   };
 
-  const allActivities =
-    activities.length > 0
-      ? activities
-      : [
-          {
-            id: "1",
-            username: "System",
-            type: "join",
-            details: null,
-            createdAt: new Date(),
-          },
-          {
-            id: "2",
-            username: "System",
-            type: "join",
-            details: null,
-            createdAt: new Date(),
-          },
-        ];
+  const allActivities = activities;
 
   return (
     <div className="h-full flex flex-col">

@@ -5,6 +5,7 @@ export interface ToastData {
   id: number;
   message: string;
   type: "success" | "error" | "info";
+  duration?: number;
 }
 
 interface ToastProps {
@@ -28,12 +29,12 @@ const ToastItem: React.FC<{ toast: ToastData; onDismiss: (id: number) => void }>
   onDismiss,
 }) => {
   useEffect(() => {
-    const t = setTimeout(() => onDismiss(toast.id), 2500);
+    const t = setTimeout(() => onDismiss(toast.id), toast.duration ?? 2500);
     return () => clearTimeout(t);
   }, [toast.id, onDismiss]);
 
   return (
-    <div className="flex items-center gap-2 px-3 py-2 bg-[#252526] border border-[#454545] rounded-md shadow-xl text-xs text-[#cccccc] animate-fadeIn min-w-[220px]">
+    <div className="flex items-center gap-2 px-3 py-2 bg-[#252526] border border-[#454545] rounded-md shadow-xl text-xs text-[#cccccc] animate-slideUp min-w-[220px]">
       {iconFor(toast.type)}
       <span className="truncate">{toast.message}</span>
     </div>

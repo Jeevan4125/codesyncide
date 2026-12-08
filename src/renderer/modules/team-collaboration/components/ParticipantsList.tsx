@@ -4,7 +4,7 @@ import { useCollaboration } from "../context/CollaborationContext";
 import { Participant } from "../types";
 
 const ParticipantsList: React.FC = () => {
-  const { participants, room, updatePresence } = useCollaboration();
+  const { participants, room, updatePresence, editorTyping } = useCollaboration();
   const [showStatusMenu, setShowStatusMenu] = useState<string | null>(null);
 
   const getStatusColor = (status: string) => {
@@ -76,52 +76,71 @@ const ParticipantsList: React.FC = () => {
 
       {/* List */}
       <div className="flex-1 overflow-y-auto p-2 space-y-1">
-        {participants.map((participant) => (
-          <div
-            key={participant.id}
-            className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-btn-hover transition-colors group"
-          >
-            {/* Avatar */}
-            <div className="relative flex-shrink-0">
-              <div className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center">
-                <span className="text-[9px] font-semibold text-primary">
-                  {participant.username.slice(0, 2).toUpperCase()}
-                </span>
-              </div>
-              <Circle
-                size={8}
-                className={`absolute -bottom-0.5 -right-0.5 ${getStatusColor(participant.status)} fill-current`}
-              />
-            </div>
-
-            {/* Info */}
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs text-primary truncate">
-                  {participant.username}
-                </span>
-                {getRoleIcon(participant.role)}
-                {participant.isTyping && (
-                  <span className="text-[8px] text-primary/50 animate-pulse">
-                    typing...
+        {participants.map((participant) => {
+          const editingFiles = Object.values(editorTyping).filter(
+            (status) =>
+              status.roomId === room?.id &&
+              status.participantId === participant.id,
+          );
+          return (
+            <div
+              key={participant.id}
+              className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-btn-hover transition-colors group"
+            >
+              {/* Avatar */}
+              <div className="relative flex-shrink-0">
+                <div className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center">
+                  <span className="text-[9px] font-semibold text-primary">
+                    {participant.username.slice(0, 2).toUpperCase()}
                   </span>
-                )}
-              </div>
-              {participant.currentFile && (
-                <div className="text-[8px] text-secondary/40 truncate">
-                  {participant.currentFile}
                 </div>
-              )}
-            </div>
+                <Circle
+                  size={8}
+                  className={`absolute -bottom-0.5 -right-0.5 ${getStatusColor(participant.status)} fill-current`}
+                />
+              </div>
 
-            {/* Status indicator */}
-            <div className="flex-shrink-0">
-              <span className="text-[8px] text-secondary/30">
-                {getStatusLabel(participant.status)}
-              </span>
+              {/* Info */}
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs text-primary truncate">
+                    {participant.username}
+                  </span>
+                  {getRoleIcon(participant.role)}
+                  {participant.isTyping && (
+                    <span className="text-[8px] text-primary/50 animate-pulse">
+                      typing...
+                    </span>
+                  )}
+                </div>
+                {participant.currentFile && (
+                  <div className="text-[8px] text-secondary/40 truncate">
+                    {participant.currentFile}
+                  </div>
+                )}
+                {editingFiles.map((status) => (
+                  <div
+                    key={`${status.roomId}:${status.filePath}`}
+                    className="flex min-w-0 items-center gap-1 text-[8px] text-emerald-400/80"
+                    title={`${status.username} is editing ${status.filePath}`}
+                  >
+                    <span className="h-1 w-1 shrink-0 rounded-full bg-emerald-400 animate-pulse" />
+                    <span className="truncate">
+                      Editing {status.filePath.split("/").pop() || status.filePath}...
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {/* Status indicator */}
+              <div className="flex-shrink-0">
+                <span className="text-[8px] text-secondary/30">
+                  {getStatusLabel(participant.status)}
+                </span>
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
 
         {participants.length === 0 && (
           <div className="text-center py-8 text-secondary/40 text-xs">

@@ -27,11 +27,12 @@ export interface DiagnosticProblem {
 }
 
 const MIN_PANEL_HEIGHT = 80;
-const DEFAULT_PANEL_HEIGHT = 150;
+const DEFAULT_PANEL_HEIGHT = 125;
 const MAX_PANEL_HEIGHT_RATIO = 0.7;
-const COLLAPSED_HEIGHT = 24;
+const COLLAPSED_HEIGHT = 32;
 
 interface BottomPanelProps {
+  isOpen: boolean;
   onClose?: () => void;
   problems?: DiagnosticProblem[];
   // ===== FIX: optional `column` param so callers (IDEWorkspace) can
@@ -45,6 +46,7 @@ interface BottomPanelProps {
 }
 
 const BottomPanel: React.FC<BottomPanelProps> = ({ 
+  isOpen,
   onClose, 
   problems = [], 
   onProblemClick,
@@ -74,12 +76,11 @@ const BottomPanel: React.FC<BottomPanelProps> = ({
 
   const [showSettings, setShowSettings] = useState(false);
 
-  // Show panel on mount if not visible
   useEffect(() => {
-    if (!isVisible) {
+    if (isOpen && !isVisible) {
       showPanel();
     }
-  }, []);
+  }, [isOpen, isVisible, showPanel]);
 
   const isResizingRef = useRef(false);
   const resizeStartYRef = useRef(0);
@@ -190,7 +191,7 @@ const BottomPanel: React.FC<BottomPanelProps> = ({
   const renderPanelContent = () => {
     switch (activePanelTab) {
       case 'terminal':
-        return <TerminalManager />;
+        return null;
       case 'problems':
         return renderProblemsContent();
       case 'output':
@@ -208,7 +209,7 @@ const BottomPanel: React.FC<BottomPanelProps> = ({
     ? { height: '100%' }
     : isPanelCollapsed
       ? { height: COLLAPSED_HEIGHT }
-      : { height: panelHeight };
+      : { height: `min(${panelHeight}px, 70vh)` };
 
   const handleClose = useCallback(() => {
     hidePanel();
@@ -217,15 +218,12 @@ const BottomPanel: React.FC<BottomPanelProps> = ({
     }
   }, [hidePanel, onClose]);
 
-  if (!isVisible) {
-    return null;
-  }
-
   return (
     <div
-      className="flex flex-col bg-[var(--vsc-panel-background)] border border-[var(--vsc-panel-border)] flex-shrink-0 relative overflow-hidden"
+      className="flex min-h-0 min-w-0 flex-col bg-[var(--vsc-panel-background)] border border-[var(--vsc-panel-border)] flex-shrink-0 relative overflow-hidden"
       style={{
         ...containerStyle,
+        display: isVisible ? 'flex' : 'none',
         borderRadius: '8px',
         margin: '4px',
         boxShadow: '0 4px 24px rgba(0, 0, 0, 0.08), 0 1px 4px rgba(0, 0, 0, 0.04)',
@@ -267,11 +265,24 @@ const BottomPanel: React.FC<BottomPanelProps> = ({
         onOpenSettings={() => setShowSettings(true)}
       />
 
-      {!isPanelCollapsed && (
-        <div className="flex-1 min-h-0 overflow-hidden">
-          {renderPanelContent()}
+      <div
+        className="flex-1 min-h-0 min-w-0 overflow-hidden"
+        style={{ display: isPanelCollapsed ? 'none' : 'flex', flexDirection: 'column' }}
+      >
+        <div
+          className="h-full min-h-0 min-w-0"
+          style={{ display: activePanelTab === 'terminal' ? 'block' : 'none' }}
+        >
+          <TerminalManager placement="panel" />
         </div>
-      )}
+        <div
+          className="h-full min-h-0 min-w-0"
+          style={{ display: activePanelTab === 'output' ? 'block' : 'none' }}
+        >
+          <OutputPanel />
+        </div>
+        {activePanelTab !== 'terminal' && activePanelTab !== 'output' && renderPanelContent()}
+      </div>
 
       {showSettings && (
         <TerminalSettings onClose={() => setShowSettings(false)} />

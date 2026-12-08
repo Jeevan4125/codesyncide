@@ -1,6 +1,6 @@
 // src/renderer/ide/GoTo/GoToSymbolModal.tsx
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { X, Search, Hash, Code, FunctionSquare, Variable, Type, Tag } from 'lucide-react';
 
 interface Symbol {
@@ -14,7 +14,7 @@ interface GoToSymbolModalProps {
   isOpen: boolean;
   onClose: () => void;
   symbols: Symbol[];
-  onSymbolSelect: (symbol: string) => void;
+  onSymbolSelect: (symbol: Symbol) => void;
   currentFile?: string;
   mode?: 'workspace' | 'editor';
 }
@@ -29,32 +29,42 @@ const GoToSymbolModal: React.FC<GoToSymbolModalProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [filteredSymbols, setFilteredSymbols] = useState<Symbol[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  const filteredSymbols = useMemo(() => {
+    const list = symbols || [];
     if (!searchTerm) {
-      setFilteredSymbols(symbols.slice(0, 20));
-      return;
+      return list.slice(0, 20);
     }
 
-    const filtered = symbols.filter(symbol =>
-      symbol.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      symbol.type.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      symbol.file.toLowerCase().includes(searchTerm.toLowerCase())
+    const query = searchTerm.toLowerCase();
+    return list.filter(symbol =>
+      symbol.name.toLowerCase().includes(query) ||
+      symbol.type.toLowerCase().includes(query) ||
+      symbol.file.toLowerCase().includes(query)
     );
-    setFilteredSymbols(filtered);
-    setSelectedIndex(0);
   }, [searchTerm, symbols]);
+
+  useEffect(() => {
+    setSelectedIndex(0);
+  }, [searchTerm]);
 
   useEffect(() => {
     if (isOpen) {
       setTimeout(() => inputRef.current?.focus(), 100);
-      setSearchTerm('');
-      setSelectedIndex(0);
     }
   }, [isOpen]);
+
+  const onCloseRef = useRef(onClose);
+  const onSymbolSelectRef = useRef(onSymbolSelect);
+  const filteredSymbolsRef = useRef(filteredSymbols);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+    onSymbolSelectRef.current = onSymbolSelect;
+    filteredSymbolsRef.current = filteredSymbols;
+  });
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -64,7 +74,7 @@ const GoToSymbolModal: React.FC<GoToSymbolModalProps> = ({
         case 'ArrowDown':
           e.preventDefault();
           setSelectedIndex(prev => 
-            prev < (filteredSymbols.length - 1) ? prev + 1 : prev
+            prev < (filteredSymbolsRef.current.length - 1) ? prev + 1 : prev
           );
           break;
         case 'ArrowUp':
@@ -73,20 +83,20 @@ const GoToSymbolModal: React.FC<GoToSymbolModalProps> = ({
           break;
         case 'Enter':
           e.preventDefault();
-          if (filteredSymbols[selectedIndex]) {
-            onSymbolSelect(filteredSymbols[selectedIndex].name);
-            onClose();
+          if (filteredSymbolsRef.current[selectedIndex]) {
+            onSymbolSelectRef.current(filteredSymbolsRef.current[selectedIndex]);
+            onCloseRef.current();
           }
           break;
         case 'Escape':
-          onClose();
+          onCloseRef.current();
           break;
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, filteredSymbols, selectedIndex, onSymbolSelect, onClose]);
+  }, [isOpen, selectedIndex]);
 
   useEffect(() => {
     if (listRef.current && selectedIndex >= 0) {
@@ -200,7 +210,7 @@ const GoToSymbolModal: React.FC<GoToSymbolModalProps> = ({
               <button
                 key={`${symbol.name}-${index}`}
                 onClick={() => {
-                  onSymbolSelect(symbol.name);
+                  onSymbolSelect(symbol);
                   onClose();
                 }}
                 className={`w-full flex items-center gap-3 px-4 py-2 text-left transition-colors ${

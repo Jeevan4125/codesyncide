@@ -22,6 +22,19 @@ export interface Participant {
   lastActive?: Date;
 }
 
+export interface ParticipantProfile {
+  memberId: string;
+  displayName: string;
+  username: string | null;
+  isVerified: boolean | null;
+  accountCreatedAt: Date | string | null;
+  role: Participant["role"];
+  status: Participant["status"];
+  joinedAt: Date | string | null;
+  lastActive: Date | string | null;
+  currentFile: string | null;
+}
+
 export interface Room {
   id: string;
   name: string;
@@ -55,13 +68,27 @@ export interface Message {
   guestId: string | null;
   username: string;
   content: string;
-  messageType: "chat" | "system" | "announcement";
+  messageType: "chat" | "system" | "announcement" | "attachment";
   isPinned: boolean;
   parentId: string | null;
   createdAt: Date;
   updatedAt: Date;
+  isEdited?: boolean;
+  isDeleted?: boolean;
+  seenBy?: string[];
+  attachment?: MessageAttachment;
   reactions?: MessageReaction[];
   replies?: Message[];
+}
+
+export interface MessageAttachment {
+  id: string;
+  roomId: string;
+  originalName: string;
+  mimeType: string;
+  size: number;
+  caption?: string;
+  createdAt?: Date | string;
 }
 
 export interface TaskComment {
@@ -112,6 +139,13 @@ export interface Activity {
   createdAt: Date;
 }
 
+export interface SharedFileEntry {
+  path: string;
+  name: string;
+  type: "file" | "folder";
+  updated_at?: Date | string;
+}
+
 export interface CollaborationState {
   room: Room | null;
   participants: Participant[];
@@ -140,8 +174,23 @@ export interface JoinRoomData {
 
 export interface SendMessageData {
   content: string;
-  messageType?: "chat" | "announcement";
+  messageType?: "chat" | "announcement" | "attachment";
   parentId?: string | null;
+}
+
+export interface MessageReadReceipt {
+  userId: number | null;
+  guestId: string | null;
+  username: string;
+  lastReadAt: Date | string;
+}
+
+export interface MessageSearchOptions {
+  term: string;
+  senderUserId?: number | null;
+  senderGuestId?: string | null;
+  from?: string | null;
+  to?: string | null;
 }
 
 export interface CreateTaskData {
@@ -211,6 +260,18 @@ export interface RemoteCursor {
   updatedAt: Date;
 }
 
+export interface EditorTypingStatus {
+  roomId: string;
+  participantId: string;
+  username: string;
+  filePath: string;
+}
+
+export const getEditorTypingKey = (
+  status: Pick<EditorTypingStatus, "roomId" | "participantId" | "filePath">
+): string =>
+  `${status.roomId}:${status.participantId}:${status.filePath}`;
+
 export interface SocketEventMap {
   // Room events
   "room:create": (
@@ -240,6 +301,14 @@ export interface SocketEventMap {
 
   // Editor events
   "editor:update": (data: EditorSyncData & { roomId: string }) => void;
+  "editor:typing:start": (data: { roomId: string; filePath: string }) => void;
+  "editor:typing:update": (data: { roomId: string; filePath: string }) => void;
+  "editor:typing:stop": (data: { roomId: string; filePath: string }) => void;
+  "editor:typing:started": (data: EditorTypingStatus) => void;
+  "editor:typing:updated": (data: EditorTypingStatus) => void;
+  "editor:typing:stopped": (
+    data: Pick<EditorTypingStatus, "roomId" | "participantId" | "filePath">
+  ) => void;
   "editor:sync": (
     data: EditorSyncData & {
       userId: number | null;
@@ -291,7 +360,29 @@ export interface SocketEventMap {
     },
     callback: (response: any) => void
   ) => void;
+  "chat:edit": (
+    data: { messageId: string; content: string },
+    callback: (response: any) => void
+  ) => void;
+  "chat:search": (
+    data: { roomId: string } & MessageSearchOptions,
+    callback: (response: any) => void
+  ) => void;
+  "chat:pinned": (
+    data: { roomId: string },
+    callback: (response: any) => void
+  ) => void;
+  "chat:read": (
+    data: { roomId: string },
+    callback: (response: any) => void
+  ) => void;
+  "chat:reads": (
+    data: { roomId: string },
+    callback: (response: any) => void
+  ) => void;
+  "chat:read:sync": (data: MessageReadReceipt & { roomId: string }) => void;
   "chat:receive": (data: Message) => void;
+  "chat:notification": (data: { message: Message; roomName: string }) => void;
   "chat:typing": (data: { roomId: string; isTyping: boolean }) => void;
   "chat:typing:stop": (data: {
     roomId: string;
@@ -326,7 +417,7 @@ export interface SocketEventMap {
     timestamp: Date;
   }) => void;
   "chat:history": (
-    data: { roomId: string; limit?: number; offset?: number },
+    data: { roomId: string; limit?: number; offset?: number; messageId?: string },
     callback: (response: any) => void
   ) => void;
 
@@ -338,6 +429,8 @@ export interface SocketEventMap {
       description?: string | null;
       priority?: string;
       assignedUserId?: number | null;
+      assignedGuestId?: string | null;
+      assignedName?: string | null;
       dueDate?: Date | null;
     },
     callback: (response: any) => void

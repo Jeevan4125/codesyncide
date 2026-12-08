@@ -10,10 +10,37 @@ import {
   Palette,
   RefreshCw,
   DownloadCloud,
+  Bell,
 } from "lucide-react";
 import ContextMenu, { ContextMenuItem } from "../ContextMenu";
 import { CommandService } from "../../../services/CommandService";
 import { openEditor } from "../EditorManager/EditorTabManager";
+import { SettingsStore } from "../../../modules/settings";
+
+async function checkForUpdates(): Promise<void> {
+  try {
+    const result = await window.electronAPI?.checkForUpdates();
+    const message = result?.success
+      ? result.updateAvailable
+        ? `C2X update ${result.version ?? ""} is available.`
+        : `You are running C2X ${result.version ?? "unknown"}.`
+      : result?.error ?? "Update checking is only available in the desktop app.";
+
+    window.dispatchEvent(
+      new CustomEvent("showToast", {
+        detail: { message, type: result?.success ? "success" : "error" },
+      }),
+    );
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Could not check for updates.";
+    window.dispatchEvent(
+      new CustomEvent("showToast", {
+        detail: { message, type: "error" },
+      }),
+    );
+  }
+}
 
 interface ManageMenuProps {
   /** Screen-space anchor point (usually the gear button's bounding rect). */
@@ -58,6 +85,19 @@ const ManageMenu: React.FC<ManageMenuProps> = ({
       icon: <SettingsIcon size={14} />,
       shortcut: "Ctrl+,",
       onClick: () => CommandService.execute("workbench.action.openSettings"),
+    },
+    {
+      id: "notification-settings",
+      label: "Notification Settings",
+      icon: <Bell size={14} />,
+      onClick: async () => {
+        const opened = await CommandService.execute("workbench.action.openSettings");
+        if (opened) {
+          window.requestAnimationFrame(() => {
+            window.dispatchEvent(new Event("openNotificationSettings"));
+          });
+        }
+      },
     },
     {
       id: "extensions",
@@ -115,13 +155,27 @@ const ManageMenu: React.FC<ManageMenuProps> = ({
       id: "settings-sync",
       label: "Settings Sync",
       icon: <RefreshCw size={14} />,
-      onClick: () => console.log("Settings Sync clicked"),
+      onClick: () => {
+        const synced = SettingsStore.syncToOpenWindows();
+        window.dispatchEvent(
+          new CustomEvent("showToast", {
+            detail: {
+              message: synced
+                ? "Settings synced with open C2X windows"
+                : "Settings sync is unavailable",
+              type: synced ? "success" : "error",
+            },
+          }),
+        );
+      },
     },
     {
       id: "check-updates",
       label: "Check for Updates",
       icon: <DownloadCloud size={14} />,
-      onClick: () => console.log("Check for Updates clicked"),
+      onClick: () => {
+        void checkForUpdates();
+      },
     },
   ];
 

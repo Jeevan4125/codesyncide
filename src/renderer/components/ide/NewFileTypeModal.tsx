@@ -123,7 +123,7 @@ const NewFileTypeModal: React.FC<NewFileTypeModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[1000] flex items-start justify-center pt-32 bg-black/40"
+      className="fixed inset-0 z-[2000] flex items-start justify-center pt-32 bg-black/40"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

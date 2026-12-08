@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { useCollaboration } from '../context/CollaborationContext';
+import { SendMessageData } from '../types';
 
 export const useChat = () => {
   const { messages, sendMessage, sendTyping, addReaction, removeReaction, togglePinMessage, deleteMessage } = useCollaboration();
@@ -11,7 +12,11 @@ export const useChat = () => {
     console.log('📊 useChat messages updated:', messages?.length || 0);
   }, [messages]);
 
-  const handleSendMessage = useCallback(async (content: string) => {
+  const handleSendMessage = useCallback(async (
+    content: string,
+    parentId?: string | null,
+    messageType?: Exclude<SendMessageData["messageType"], "system">,
+  ) => {
     if (!content.trim()) {
       console.warn('⚠️ Cannot send empty message');
       return;
@@ -19,7 +24,7 @@ export const useChat = () => {
     
     console.log('📤 useChat sending message:', content.trim());
     try {
-      const result = await sendMessage({ content: content.trim() });
+      const result = await sendMessage({ content: content.trim(), parentId, messageType });
       console.log('✅ Message sent successfully:', result);
       return result;
     } catch (error) {

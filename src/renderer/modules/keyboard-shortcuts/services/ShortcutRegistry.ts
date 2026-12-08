@@ -11,6 +11,7 @@
 import { SHORTCUT_SCHEMA, ShortcutDefinition, ShortcutSource } from "../schema/shortcutSchema";
 import { ShortcutStorage } from "./ShortcutStorage";
 import { CommandRegistry } from "../../../services/CommandRegistry";
+import { areShortcutContextsCompatible } from "./ShortcutContextResolver";
 
 export interface ResolvedShortcut {
   id: string;
@@ -82,7 +83,13 @@ class ShortcutRegistryImpl {
   /** All commands currently bound to a given normalized chord string (for conflict detection). */
   findByKeybinding(chord: string, excludeId?: string): ResolvedShortcut[] {
     return this.getAll().filter(
-      (s) => s.keybinding === chord && s.id !== excludeId,
+      (s) =>
+        s.keybinding === chord &&
+        s.id !== excludeId &&
+        areShortcutContextsCompatible(
+          this.getById(excludeId ?? "")?.when,
+          s.when,
+        ),
     );
   }
 }

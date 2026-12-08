@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
-import { WebglAddon } from '@xterm/addon-webgl';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { TerminalSession, useTerminalStore } from '../../store/terminalStore';
@@ -10,6 +9,7 @@ import TerminalSearch from './TerminalSearch';
 
 interface TerminalViewProps {
   session: TerminalSession;
+  isActive?: boolean;
   onRename?: () => void;
   onKill?: () => void;
   onSplit?: () => void;
@@ -25,6 +25,7 @@ interface ContextMenuState {
 
 const TerminalView: React.FC<TerminalViewProps> = ({ 
   session, 
+  isActive = true,
   onRename, 
   onKill, 
   onSplit,
@@ -39,24 +40,64 @@ const TerminalView: React.FC<TerminalViewProps> = ({
   const [showSearch, setShowSearch] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
   const [selectedText, setSelectedText] = useState('');
+  const [contentWidthChars, setContentWidthChars] = useState(80);
   const isInitialized = useRef(false);
   const isDisposed = useRef(false);
-  const resizeTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const resizeFrameRef = useRef<number | null>(null);
+  const lastTerminalSizeRef = useRef<{ cols: number; rows: number } | null>(null);
+  const pasteInProgressRef = useRef(false);
+  const [terminalFontReady, setTerminalFontReady] = useState(false);
+  const [containerHasDimensions, setContainerHasDimensions] = useState(false);
+  const sessionStatusRef = useRef(session.status);
+  const isActiveRef = useRef(isActive);
   const { settings } = useTerminalStore();
+  sessionStatusRef.current = session.status;
+  isActiveRef.current = isActive;
+
+  const updateContentWidth = useCallback((term: Terminal) => {
+    const buffer = term.buffer.active;
+    const firstVisibleLine = Math.max(buffer.baseY, buffer.length - term.rows);
+    let longestLine = 0;
+    for (let lineNumber = firstVisibleLine; lineNumber < buffer.length; lineNumber += 1) {
+      longestLine = Math.max(
+        longestLine,
+        buffer.getLine(lineNumber)?.translateToString(true).length || 0,
+      );
+    }
+    const nextWidth = Math.max(20, Math.min(240, longestLine + 2));
+    setContentWidthChars((currentWidth) => currentWidth === nextWidth ? currentWidth : nextWidth);
+  }, []);
+
+  const pasteClipboard = useCallback(async () => {
+    if (pasteInProgressRef.current) return;
+    pasteInProgressRef.current = true;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text && xtermRef.current && !isDisposed.current && sessionStatusRef.current !== 'exited') {
+        xtermRef.current.paste(text);
+      }
+    } catch (error) {
+      console.error(`Failed to paste to terminal ${session.id}:`, error);
+    } finally {
+      pasteInProgressRef.current = false;
+    }
+  }, [session.id]);
 
   const handleTerminalData = useCallback((terminalId: string, data: string) => {
     if (terminalId !== session.id) return;
     if (xtermRef.current && !isDisposed.current) {
-      xtermRef.current.write(data);
+      const term = xtermRef.current;
+      term.write(data, () => updateContentWidth(term));
     }
-  }, [session.id]);
+  }, [session.id, updateContentWidth]);
 
   const handleTerminalOutput = useCallback((terminalId: string, data: string) => {
     if (terminalId !== session.id) return;
     if (xtermRef.current && !isDisposed.current) {
-      xtermRef.current.write(data);
+      const term = xtermRef.current;
+      term.write(data, () => updateContentWidth(term));
     }
-  }, [session.id]);
+  }, [session.id, updateContentWidth]);
 
   const handleTerminalExit = useCallback((terminalId: string, code: number) => {
     if (terminalId !== session.id) return;
@@ -71,6 +112,64 @@ const TerminalView: React.FC<TerminalViewProps> = ({
       xtermRef.current.write(`\r\n\x1b[31mError: ${error}\x1b[0m\r\n`);
     }
   }, [session.id]);
+
+  const fitTerminal = useCallback((forceBackendResize = false) => {
+    const container = terminalRef.current;
+    const term = xtermRef.current;
+    const fitAddon = fitAddonRef.current;
+    if (!isActiveRef.current || !container || !term || !fitAddon || isDisposed.current) return;
+
+    const { width, height } = container.getBoundingClientRect();
+    if (width <= 0 || height <= 0) return;
+
+    try {
+      fitAddon.fit();
+      const { cols, rows } = term;
+      if (cols < 2 || rows < 1) return;
+
+      const previousSize = lastTerminalSizeRef.current;
+      if (
+        forceBackendResize ||
+        !previousSize ||
+        previousSize.cols !== cols ||
+        previousSize.rows !== rows
+      ) {
+        const api = (window as any).electronAPI;
+        if (api?.terminal) {
+          lastTerminalSizeRef.current = { cols, rows };
+          api.terminal.resize(session.id, cols, rows).catch((error: Error) => {
+            if (lastTerminalSizeRef.current?.cols === cols && lastTerminalSizeRef.current.rows === rows) {
+              lastTerminalSizeRef.current = null;
+            }
+            console.error(`Failed to resize terminal ${session.id}:`, error);
+          });
+        }
+      }
+
+      term.refresh(0, term.rows - 1);
+    } catch (error) {
+      console.error(`Failed to fit terminal ${session.id}:`, error);
+    }
+  }, [session.id]);
+
+  const scheduleTerminalFit = useCallback((forceBackendResize = false) => {
+    if (resizeFrameRef.current !== null) {
+      cancelAnimationFrame(resizeFrameRef.current);
+    }
+    resizeFrameRef.current = requestAnimationFrame(() => {
+      resizeFrameRef.current = requestAnimationFrame(() => {
+        resizeFrameRef.current = null;
+        fitTerminal(forceBackendResize);
+      });
+    });
+  }, [fitTerminal]);
+
+  const clearTerminalSelection = useCallback(() => {
+    if (!xtermRef.current || isDisposed.current) return;
+    xtermRef.current.clearSelection();
+    setHasSelection(false);
+    setSelectedText('');
+  }, []);
 
   /**
    * Handle URL click from terminal - VS Code style
@@ -105,17 +204,20 @@ const TerminalView: React.FC<TerminalViewProps> = ({
         detail: { url: uri }
       });
       window.dispatchEvent(openEvent);
+      clearTerminalSelection();
     } else {
       // External URL - open in default browser
       console.log(`[TerminalView] Opening external URL: ${uri}`);
       const api = (window as any).electronAPI;
       if (api && api.openExternal) {
-        api.openExternal(uri).catch((err: Error) => {
-          console.error('Failed to open external URL:', err);
-        });
+        api.openExternal(uri)
+          .then(() => clearTerminalSelection())
+          .catch((err: Error) => {
+            console.error('Failed to open external URL:', err);
+          });
       }
     }
-  }, []);
+  }, [clearTerminalSelection]);
 
   /**
    * Handle URL hover from terminal - shows tooltip
@@ -125,11 +227,58 @@ const TerminalView: React.FC<TerminalViewProps> = ({
     console.log(`[TerminalView] URL hover: ${text}`);
   }, []);
 
+  useEffect(() => {
+    if (session.sizeToContent && xtermRef.current) {
+      updateContentWidth(xtermRef.current);
+    }
+  }, [session.sizeToContent, updateContentWidth]);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      document.fonts.load('400 13px "Cascadia Mono"'),
+      document.fonts.load('400 13px "Cascadia Code"'),
+    ]).then(() => {
+      if (!cancelled) setTerminalFontReady(true);
+    }).catch((error: unknown) => {
+      console.error('Failed to load terminal font faces:', error);
+      if (!cancelled) setTerminalFontReady(true);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const container = terminalRef.current;
+    if (!container) return;
+
+    const resizeObserver = new ResizeObserver(([entry]) => {
+      const hasDimensions = entry.contentRect.width > 0 && entry.contentRect.height > 0;
+      if (hasDimensions) setContainerHasDimensions(true);
+      if (hasDimensions && isActiveRef.current) {
+        scheduleTerminalFit();
+      }
+    });
+    resizeObserver.observe(container);
+
+    return () => {
+      resizeObserver.disconnect();
+    };
+  }, [scheduleTerminalFit]);
+
   // Initialize xterm.js
   useEffect(() => {
-    if (!terminalRef.current || isInitialized.current) return;
-    if (session.status === 'exited') return;
-
+    if (
+      !terminalFontReady ||
+      !containerHasDimensions ||
+      !isActiveRef.current ||
+      !terminalRef.current ||
+      isInitialized.current
+    ) return;
+    const { width, height } = terminalRef.current.getBoundingClientRect();
+    if (width <= 0 || height <= 0) return;
     const api = (window as any).electronAPI;
     if (!api || !api.terminal) {
       console.error('Terminal API not available');
@@ -143,10 +292,14 @@ const TerminalView: React.FC<TerminalViewProps> = ({
 
     // Create terminal with settings
     const term = new Terminal({
-      cursorBlink: settings.cursorBlink,
-      cursorStyle: settings.cursorStyle,
+      cursorBlink: false,
+      cursorStyle: 'bar',
+      cursorInactiveStyle: 'bar',
+      cursorWidth: 5,
       fontSize: settings.fontSize,
       fontFamily: settings.fontFamily,
+      fontWeight: 400,
+      letterSpacing: 0,
       lineHeight: settings.lineHeight,
       scrollback: settings.scrollback,
       theme: {
@@ -188,30 +341,20 @@ const TerminalView: React.FC<TerminalViewProps> = ({
     });
     term.loadAddon(webLinksAddon);
     
-    try {
-      const webglAddon = new WebglAddon();
-      term.loadAddon(webglAddon);
-    } catch (e) {
-      console.log('WebGL not available, using canvas renderer');
-    }
-
     term.open(terminalRef.current);
-    fitAddon.fit();
-
     xtermRef.current = term;
     fitAddonRef.current = fitAddon;
     searchAddonRef.current = searchAddon;
     isInitialized.current = true;
 
-    // Send terminal size to Electron
-    const { cols, rows } = term;
-    api.terminal.resize(session.id, cols, rows).catch((err: Error) => {
-      console.error(`Failed to resize terminal ${session.id}:`, err);
-    });
+    scheduleTerminalFit(true);
+    if (isActiveRef.current) {
+      term.focus();
+    }
 
     // Handle input from xterm
     term.onData((data) => {
-      if (session.status === 'exited') return;
+      if (sessionStatusRef.current === 'exited') return;
       api.terminal.write(session.id, data).catch((err: Error) => {
         console.error(`Failed to write to terminal ${session.id}:`, err);
       });
@@ -223,6 +366,8 @@ const TerminalView: React.FC<TerminalViewProps> = ({
       setHasSelection(!!selection);
       if (selection) {
         setSelectedText(selection);
+      } else {
+        setSelectedText('');
       }
     });
 
@@ -232,30 +377,10 @@ const TerminalView: React.FC<TerminalViewProps> = ({
     const removeExitListener = api.terminal.onExit(handleTerminalExit);
     const removeErrorListener = api.terminal.onError(handleTerminalError);
 
-    // Handle window resize
-    const handleResize = () => {
-      if (resizeTimeoutRef.current) {
-        clearTimeout(resizeTimeoutRef.current);
-      }
-      resizeTimeoutRef.current = setTimeout(() => {
-        if (fitAddonRef.current && xtermRef.current && !isDisposed.current) {
-          try {
-            fitAddonRef.current.fit();
-            const { cols, rows } = xtermRef.current;
-            api.terminal.resize(session.id, cols, rows).catch((err: Error) => {
-              console.error(`Failed to resize terminal ${session.id}:`, err);
-            });
-          } catch (e) {
-            // ignore
-          }
-        }
-      }, 100);
-    };
-
-    window.addEventListener('resize', handleResize);
-
     // Keyboard shortcuts
     term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== 'keydown') return true;
+
       // Ctrl+C: interrupt process when no selection, otherwise copy selected text
       if ((e.ctrlKey || e.metaKey) && e.key === 'c' && !e.shiftKey) {
         const selection = term.getSelection();
@@ -300,28 +425,14 @@ const TerminalView: React.FC<TerminalViewProps> = ({
       // Ctrl+V for paste
       if ((e.ctrlKey || e.metaKey) && e.key === 'v' && !e.shiftKey) {
         e.preventDefault();
-        navigator.clipboard.readText().then(text => {
-          if (xtermRef.current && !isDisposed.current) {
-            xtermRef.current.write(text);
-            api.terminal.write(session.id, text);
-          }
-        }).catch(() => {
-          document.execCommand('paste');
-        });
+        if (!e.repeat) void pasteClipboard();
         return false;
       }
       
       // Ctrl+Shift+V for paste (alternative)
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'v') {
         e.preventDefault();
-        navigator.clipboard.readText().then(text => {
-          if (xtermRef.current && !isDisposed.current) {
-            xtermRef.current.write(text);
-            api.terminal.write(session.id, text);
-          }
-        }).catch(() => {
-          document.execCommand('paste');
-        });
+        if (!e.repeat) void pasteClipboard();
         return false;
       }
       
@@ -346,11 +457,10 @@ const TerminalView: React.FC<TerminalViewProps> = ({
     return () => {
       isInitialized.current = false;
       isDisposed.current = true;
-      
-      if (resizeTimeoutRef.current) {
-        clearTimeout(resizeTimeoutRef.current);
+      if (resizeFrameRef.current !== null) {
+        cancelAnimationFrame(resizeFrameRef.current);
+        resizeFrameRef.current = null;
       }
-      window.removeEventListener('resize', handleResize);
       
       // Clean up listeners
       if (removeDataListener) removeDataListener();
@@ -370,7 +480,20 @@ const TerminalView: React.FC<TerminalViewProps> = ({
         searchAddonRef.current = null;
       }
     };
-  }, [session.id, session.status, handleTerminalData, handleTerminalOutput, handleTerminalExit, handleTerminalError, settings, handleUrlClick, handleUrlHover]);
+  }, [session.id, terminalFontReady, containerHasDimensions, handleTerminalData, handleTerminalOutput, handleTerminalExit, handleTerminalError, handleUrlClick, handleUrlHover, pasteClipboard, scheduleTerminalFit]);
+
+  useEffect(() => {
+    if (!xtermRef.current) return;
+    xtermRef.current.options.cursorBlink = false;
+    xtermRef.current.options.cursorStyle = 'bar';
+    xtermRef.current.options.fontSize = settings.fontSize;
+    xtermRef.current.options.fontFamily = settings.fontFamily;
+    xtermRef.current.options.fontWeight = 400;
+    xtermRef.current.options.letterSpacing = 0;
+    xtermRef.current.options.lineHeight = settings.lineHeight;
+    xtermRef.current.options.scrollback = settings.scrollback;
+    scheduleTerminalFit();
+  }, [settings, scheduleTerminalFit]);
 
   // Handle terminal status changes
   useEffect(() => {
@@ -379,33 +502,11 @@ const TerminalView: React.FC<TerminalViewProps> = ({
     }
   }, [session.status]);
 
-  // Fit terminal when container size changes
   useEffect(() => {
-    if (!terminalRef.current || !xtermRef.current || isDisposed.current) return;
-    
-    const resizeObserver = new ResizeObserver(() => {
-      if (fitAddonRef.current && xtermRef.current && !isDisposed.current) {
-        try {
-          fitAddonRef.current.fit();
-          const { cols, rows } = xtermRef.current;
-          const api = (window as any).electronAPI;
-          if (api && api.terminal) {
-            api.terminal.resize(session.id, cols, rows).catch((err: Error) => {
-              console.error(`Failed to resize terminal ${session.id}:`, err);
-            });
-          }
-        } catch (e) {
-          // ignore
-        }
-      }
-    });
-
-    resizeObserver.observe(terminalRef.current);
-
-    return () => {
-      resizeObserver.disconnect();
-    };
-  }, [session.id]);
+    if (!isActive) return;
+    scheduleTerminalFit(true);
+    if (xtermRef.current && !isDisposed.current) xtermRef.current.focus();
+  }, [isActive, scheduleTerminalFit]);
 
   // Handle context menu
   useEffect(() => {
@@ -455,23 +556,9 @@ const TerminalView: React.FC<TerminalViewProps> = ({
   }, []);
 
   const handlePaste = useCallback(async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (xtermRef.current && !isDisposed.current) {
-        xtermRef.current.write(text);
-        const api = (window as any).electronAPI;
-        if (api && api.terminal && session.status !== 'exited') {
-          api.terminal.write(session.id, text).catch((err: Error) => {
-            console.error(`Failed to paste to terminal ${session.id}:`, err);
-          });
-        }
-      }
-    } catch (err) {
-      console.error('Failed to paste:', err);
-      document.execCommand('paste');
-    }
+    await pasteClipboard();
     setContextMenu({ ...contextMenu, show: false });
-  }, [session.id, session.status]);
+  }, [pasteClipboard]);
 
   const handleSelectAll = useCallback(() => {
     if (xtermRef.current && !isDisposed.current) {
@@ -523,13 +610,17 @@ const TerminalView: React.FC<TerminalViewProps> = ({
   const isRunning = session.status === 'running';
 
   return (
-    <div 
-      className="h-full w-full relative"
+    <div
+      className="relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+      style={{
+      width: session.sizeToContent ? `min(${contentWidthChars}ch, 100%)` : '100%',
+        maxWidth: '100%',
+      }}
       onContextMenu={handleContextMenu}
     >
       <div 
         ref={terminalRef}
-        className="h-full w-full p-2"
+        className="codesync-terminal flex flex-1 min-h-0 min-w-0 w-full flex-col overflow-hidden p-2"
         style={{
           backgroundColor: "var(--vsc-terminal-background, #1e1e1e)",
         }}

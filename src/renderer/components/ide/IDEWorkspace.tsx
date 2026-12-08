@@ -2,8 +2,10 @@
 
 import React, { useCallback, useEffect, useState, useRef, useMemo } from 'react';
 import { useAuth } from '../AuthContext';
+import httpApi from '../../services/api';
 import Sidebar, { type SidebarTab } from './Sidebar';
 import MenuBar from './MenuBar';
+import { useCodingActivity } from './useCodingActivity';
 import { languageFromFileName, type OpenFile, type EditorPanelHandle } from './EditorPanel';
 import VirtualTabHost from './EditorManager/VirtualTabHost';
 import type { FileItem } from './FileExplorer';
@@ -23,7 +25,7 @@ import {
   isPrettierConfigFile,
 } from '../../modules/prettier-formatter';
 import { loadPrettierConfigForFile } from '../../modules/prettier-formatter/services/configLoader';
-import { SettingsStore } from '../../modules/settings';
+import { SettingsStore, SETTINGS_SCHEMA, supportsWorkspaceScope } from '../../modules/settings';
 import {
   getParserDescriptor,
   resolveSupportedLanguage,
@@ -31,15 +33,24 @@ import {
 import { BreadcrumbItem as BreadcrumbItemType } from '../../modules/breadcrumb/types';
 import CollaborationPage from '../../modules/team-collaboration/components/CollaborationPage';
 import CollaborationSidebar from '../../modules/team-collaboration/components/CollaborationSidebar';
+import AndroidEmulatorPanel from './AndroidEmulatorPanel';
+import LoadingIndicator from '../LoadingIndicator';
 import { useCollaboration } from '../../modules/team-collaboration';
+import { collaborationApi } from '../../modules/team-collaboration/services/collaborationApi';
+import { socketService } from '../../modules/team-collaboration/services/socketService';
 import NotificationToast from '../../modules/team-collaboration/components/NotificationToast';
 import CommandPalette from './CommandPalette/CommandPalette';
+import CodeRadarPanel, { type CodeRadarDiagnostic } from './CodeRadarPanel';
+import CodeConnectionsPanel, {
+  type CodeConnectionFile,
+} from './CodeConnectionsPanel';
 import { useCommandPalette } from './CommandPalette/useCommandPalette';
 import ManageMenu from './ManageMenu/ManageMenu';
-import EditorRequestToast from './EditorManager/EditorRequestToast';
 import { useRegisterCoreCommands } from '../../services/useRegisterCoreCommands';
+import { useRegisterGitCommands } from '../../services/useRegisterGitCommands';
 import { useKeyboardShortcutManager } from '../../services/useKeyboardShortcutManager';
 import { CommandService } from '../../services/CommandService';
+import { CommandRegistry } from '../../services/CommandRegistry';
 import { ThemePickers } from '../../modules/theme-manager';
 import { SplitViewManager, SplitDirection } from './EditorManager/SplitViewManager';
 import NewFileTypeModal, { type NewFileTypeOption } from './NewFileTypeModal';
@@ -47,7 +58,7 @@ import CloneRepositoryModal from './CloneRepositoryModal';
 import { EditorTabManager } from './EditorManager/EditorTabManager';
 import BreakpointUI from './BreakpointUI';
 import BreakpointManager from './BreakpointManager';
-import { X, Bug } from 'lucide-react';
+import { X, Bug, Circle, FileCode2, FolderOpen, Play, Save, Users, Minimize2 } from 'lucide-react';
 
 // ===== SESSION PERSISTENCE IMPORTS =====
 import sessionService from '../../services/WorkspaceSessionService';
@@ -81,6 +92,7 @@ import { safePrompt, safeConfirm, safeAlert } from '../../utils/dialogUtils';
 
 // ===== WORKSPACE STORE IMPORTS =====
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import { useGitStore } from '../../store/gitStore';
 // ===== FIX: import PanelTab so BottomPanel tab state has ONE canonical type =====
 import { PanelTab, useTerminalStore } from '../../store/terminalStore';
 
@@ -149,6 +161,7 @@ function toFileItem(node: FileTreeNode): FileItem {
     id: node.id,
     name: node.name,
     type: node.type,
+    path: node.path,
     children: node.children?.map(toFileItem),
   };
 }
@@ -240,11 +253,64 @@ const getMonacoEditor = (): any => {
 };
 
 const IDEWorkspace: React.FC = () => {
-  const { isGuest } = useAuth();
-  const { isInRoom, isConnected, error, leaveRoom } = useCollaboration();
+  const { isGuest, user } = useAuth();
+  const {
+    isInRoom,
+    isConnected,
+    error,
+    refreshRoom,
+    participants,
+    room,
+    openRoomForMessage,
+    isCollaborationPaused,
+    setCollaborationPaused,
+  } = useCollaboration();
+  const activeParticipant = participants.find((participant) =>
+    isGuest
+      ? participant.guestId === user?.id
+      : user && "id" in user && participant.userId === user.id,
+  );
+  const collaborationSession =
+    isInRoom && room && activeParticipant
+      ? { roomId: room.id, role: activeParticipant.role }
+      : null;
+  const collaborationActive = isInRoom && !isCollaborationPaused;
+  const [connectionStatus, setConnectionStatus] = useState<'Connected' | 'Reconnecting' | 'Offline'>('Offline');
+
+  useEffect(() => {
+    const socket = socketService.getSocket();
+    if (!socket) {
+      setConnectionStatus('Offline');
+      return;
+    }
+
+    const syncStatus = () => {
+      setConnectionStatus(
+        socket.connected ? 'Connected' : socket.active ? 'Reconnecting' : 'Offline',
+      );
+    };
+
+    syncStatus();
+    socket.on('connect', syncStatus);
+    socket.on('disconnect', syncStatus);
+    socket.on('connect_error', syncStatus);
+    socket.io.on('reconnect_attempt', syncStatus);
+    socket.io.on('reconnect', syncStatus);
+    socket.io.on('reconnect_failed', syncStatus);
+    return () => {
+      socket.off('connect', syncStatus);
+      socket.off('disconnect', syncStatus);
+      socket.off('connect_error', syncStatus);
+      socket.io.off('reconnect_attempt', syncStatus);
+      socket.io.off('reconnect', syncStatus);
+      socket.io.off('reconnect_failed', syncStatus);
+    };
+  }, [isConnected, isInRoom]);
 
   // ===== WORKSPACE AND TERMINAL STORE =====
   const { setWorkspace, workspacePath, clearWorkspace } = useWorkspaceStore();
+  const gitStatus = useGitStore((state) => state.status);
+  const refreshGitStatus = useGitStore((state) => state.refresh);
 
   // ===== RUN SYSTEM =====
   const { runCurrentFile, stopRun } = useRunSystem();
@@ -282,10 +348,57 @@ const IDEWorkspace: React.FC = () => {
 }>({ position: { lineNumber: 1, column: 1 }, errors: 0, warnings: 0, eol: 'LF' });
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isRightSidebarOpen, setIsRightSidebarOpen] = useState(false);
+  const [isAndroidPanelOpen, setIsAndroidPanelOpen] = useState(false);
+  const [hasOpenedAndroidPanel, setHasOpenedAndroidPanel] = useState(false);
+  const [androidPanelInitialTab, setAndroidPanelInitialTab] = useState<'devices' | 'mirror'>('devices');
+  const [androidPanelWidth, setAndroidPanelWidth] = useState(() => {
+    const stored = Number(localStorage.getItem('c2x.android.panelWidth'));
+    return Number.isFinite(stored) && stored >= 300 && stored <= 640 ? stored : 380;
+  });
+  const androidPanelResizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [isTerminalOpen, setIsTerminalOpen] = useState(true);
+  type FocusPhase = 'normal' | 'expanding' | 'title' | 'title-fade-out' | 'workspace' | 'exiting';
+  const [focusPhase, setFocusPhase] = useState<FocusPhase>('normal');
+  const isFocusMode = focusPhase === 'workspace';
+  const isFocusEntryTransition = focusPhase === 'title' || focusPhase === 'title-fade-out';
+  const isFocusTransitioning = focusPhase === 'expanding' || isFocusEntryTransition || focusPhase === 'exiting';
+  const isNormalWorkspaceVisible = focusPhase === 'normal' || focusPhase === 'exiting';
+  const [isFocusTerminalOpen, setIsFocusTerminalOpen] = useState(false);
+  const [focusTransitionOrigin, setFocusTransitionOrigin] = useState({ x: 0, y: 0 });
+  const [focusEntryOrigin, setFocusEntryOrigin] = useState({ x: 0, y: 0 });
+  const focusExitButtonRef = useRef<HTMLButtonElement>(null);
+  const previousTerminalVisibilityRef = useRef(true);
+  const codingActivity = useCodingActivity();
+
+  useEffect(() => {
+    useGitStore.getState().setDisabled(isFocusMode);
+    return () => useGitStore.getState().setDisabled(false);
+  }, [isFocusMode]);
+
+  useEffect(() => {
+    if (isFocusMode) return;
+    void refreshGitStatus(workspacePath);
+    if (!workspacePath) return;
+    const timer = window.setInterval(() => void refreshGitStatus(workspacePath), 30000);
+    return () => window.clearInterval(timer);
+  }, [workspacePath, refreshGitStatus, isFocusMode]);
 
   // ===== MAIN-PANEL VIEW STATE =====
   const [mainPanelView, setMainPanelView] = useState<'editor' | 'collaboration'>('editor');
+  const [codeRadarFile, setCodeRadarFile] = useState<{
+    name: string;
+    path: string;
+    language: string;
+    content: string;
+    lineCount: number;
+    lineHeight: number;
+    scrollHeight: number;
+    contentHeight: number;
+    scrollTop: number;
+  } | null>(null);
+  const [codeRadarScanKey, setCodeRadarScanKey] = useState(0);
+  const [isCodeConnectionsOpen, setIsCodeConnectionsOpen] = useState(false);
+  const [codeConnectionsActiveFile, setCodeConnectionsActiveFile] = useState<CodeConnectionFile | null>(null);
 
   const [notification, setNotification] = useState<{
     message: string;
@@ -302,7 +415,86 @@ const IDEWorkspace: React.FC = () => {
   const [guestModalOpen, setGuestModalOpen] = useState(false);
   const [restrictedFeature, setRestrictedFeature] = useState<string>('this feature');
 
-  const [isAICollapsed, setIsAICollapsed] = useState(false);
+  const [isAICollapsed, setIsAICollapsed] = useState(true);
+
+  const handleFocusModeChange = useCallback((active: boolean, origin?: { x: number; y: number }) => {
+    if (!active && (focusPhase === 'exiting' || focusPhase === 'normal')) return;
+    if (active && focusPhase !== 'normal') return;
+    if (active) {
+      setCollaborationPaused(true);
+      previousTerminalVisibilityRef.current = isTerminalOpen;
+      setIsFocusTerminalOpen(false);
+      setIsTerminalOpen(false);
+      setFocusEntryOrigin(origin ?? { x: window.innerWidth / 2, y: 20 });
+      setFocusPhase('expanding');
+      return;
+    }
+    const exitButton = focusExitButtonRef.current?.getBoundingClientRect();
+    setFocusTransitionOrigin(
+      origin ??
+        (exitButton
+          ? {
+              x: exitButton.left + exitButton.width / 2,
+              y: exitButton.top + exitButton.height / 2,
+            }
+          : { x: window.innerWidth - 32, y: 24 }),
+    );
+    setFocusPhase('exiting');
+    setIsTerminalOpen(previousTerminalVisibilityRef.current);
+    window.setTimeout(() => {
+      setCollaborationPaused(false);
+      setFocusPhase('normal');
+    }, 650);
+  }, [focusPhase, isTerminalOpen, setCollaborationPaused]);
+
+  useEffect(() => {
+    if (isFocusMode || isCollaborationPaused || !isInRoom) return;
+    void refreshRoom();
+  }, [isCollaborationPaused, isFocusMode, isInRoom, refreshRoom]);
+
+  useEffect(() => {
+    const handleFocusShortcut = (event: KeyboardEvent) => {
+      if (event.key === '`' && event.ctrlKey && isFocusMode) {
+        event.preventDefault();
+        setIsFocusTerminalOpen((open) => {
+          setIsTerminalOpen(!open);
+          return !open;
+        });
+      } else if (event.key === 'Escape' && isFocusMode) {
+        event.preventDefault();
+        handleFocusModeChange(false);
+      }
+    };
+    window.addEventListener('keydown', handleFocusShortcut);
+    return () => window.removeEventListener('keydown', handleFocusShortcut);
+  }, [handleFocusModeChange, isFocusMode, isTerminalOpen]);
+
+  const openAndroidPanel = useCallback((tab: 'devices' | 'mirror' = 'devices') => {
+    setHasOpenedAndroidPanel(true);
+    setIsAndroidPanelOpen(true);
+    setAndroidPanelInitialTab(tab);
+  }, []);
+
+  const handleAndroidPanelResizeStart = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    androidPanelResizeRef.current = { startX: event.clientX, startWidth: androidPanelWidth };
+    const handleMove = (moveEvent: MouseEvent) => {
+      const start = androidPanelResizeRef.current;
+      if (!start) return;
+      setAndroidPanelWidth(Math.min(640, Math.max(300, start.startWidth + start.startX - moveEvent.clientX)));
+    };
+    const handleUp = () => {
+      androidPanelResizeRef.current = null;
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+    };
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+  }, [androidPanelWidth]);
+
+  useEffect(() => {
+    localStorage.setItem('c2x.android.panelWidth', String(androidPanelWidth));
+  }, [androidPanelWidth]);
 
   // ===== MULTI-ROOT WORKSPACE STATE =====
   const [rootTrees, setRootTrees] = useState<FileTreeNode[]>([]);
@@ -310,6 +502,12 @@ const IDEWorkspace: React.FC = () => {
 
   const [openFiles, setOpenFiles] = useState<OpenFile[]>([]);
   const [activeFileId, setActiveFileId] = useState<string | null>(null);
+  const [sharedRoomActivePath, setSharedRoomActivePath] = useState<string | null>(null);
+
+  useEffect(() => {
+    const workspacePath = rootTrees[0]?.path ?? null;
+    void SettingsStore.setWorkspacePath(workspacePath);
+  }, [rootTrees]);
 
   // ===== FIX (diagnostics): a ref mirror of openFiles so the diagnostics
   // collector / click-to-navigate logic always reads FRESH openFiles without
@@ -331,6 +529,7 @@ const IDEWorkspace: React.FC = () => {
 
   const [showNewFileModal, setShowNewFileModal] = useState(false);
   const [showCloneModal, setShowCloneModal] = useState(false);
+  const [initialCloneUrl, setInitialCloneUrl] = useState('');
   const [isCloning, setIsCloning] = useState(false);
   const [cloneError, setCloneError] = useState<string | null>(null);
   const [cloneProgress, setCloneProgress] = useState<string>('');
@@ -342,7 +541,6 @@ const IDEWorkspace: React.FC = () => {
   // ===== State for Status Bar features =====
   const [isColumnSelection, setIsColumnSelection] = useState(false);
   const [isPrettierEnabled, setIsPrettierEnabled] = useState(true);
-  const [notificationCount, setNotificationCount] = useState(0);
   const [currentIndentSize, setCurrentIndentSize] = useState(2);
   const [currentEncoding, setCurrentEncoding] = useState('UTF-8');
   const [currentEol, setCurrentEol] = useState<'LF' | 'CRLF'>('LF');
@@ -383,6 +581,10 @@ const IDEWorkspace: React.FC = () => {
   const [isRestoringSession, setIsRestoringSession] = useState(true);
   const [sessionRestored, setSessionRestored] = useState(false);
   const sessionRestoreAttempted = useRef(false);
+  const [fileReadCount, setFileReadCount] = useState(0);
+  const fileReadCountRef = useRef(0);
+  const [workspaceScanCount, setWorkspaceScanCount] = useState(0);
+  const workspaceScanCountRef = useRef(0);
 
   // ===== CODESYNC HUB STATE =====
   const [activeHubTab, setActiveHubTab] = useState<HubTab>('overview');
@@ -435,13 +637,31 @@ const IDEWorkspace: React.FC = () => {
   // ============================================================
   // 1. TOAST FUNCTIONS - FIRST (no dependencies)
   // ============================================================
-  const showToast = useCallback((message: string, type: ToastData['type'] = 'info') => {
+  const showToast = useCallback((
+    message: string,
+    type: ToastData['type'] = 'info',
+    duration?: number,
+    playNotificationSound = false,
+  ) => {
     const id = ++toastIdRef.current;
-    setToasts((prev) => [...prev, { id, message, type }]);
+    setToasts((prev) => [...prev, { id, message, type, duration }]);
+    if (playNotificationSound) {
+      window.dispatchEvent(new Event('playNotificationSound'));
+    }
   }, []);
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const beginFileLoad = useCallback(() => {
+    fileReadCountRef.current += 1;
+    setFileReadCount(fileReadCountRef.current);
+  }, []);
+
+  const endFileLoad = useCallback(() => {
+    fileReadCountRef.current = Math.max(0, fileReadCountRef.current - 1);
+    setFileReadCount(fileReadCountRef.current);
   }, []);
 
   // ============================================================
@@ -457,6 +677,7 @@ async (fileId: string, fileName: string) => {
     return;
   }
 
+  EditorTabManager.setActiveEditor(null);
   setMainPanelView('editor');
 
   const existing = openFiles.find((f) => f.id === fileId);
@@ -479,7 +700,13 @@ async (fileId: string, fileName: string) => {
     let imageDataUrl = imageDataCache.current.get(filePath);
     
     if (!imageDataUrl) {
-      const imageResult = await api.readImage(filePath);
+      beginFileLoad();
+      let imageResult;
+      try {
+        imageResult = await api.readImage(filePath);
+      } finally {
+        endFileLoad();
+      }
       console.log('📷 [IDEWorkspace] Image read result:', imageResult);
       
       if (!imageResult.success || !imageResult.data) {
@@ -564,12 +791,15 @@ async (fileId: string, fileName: string) => {
 
   // ===== NORMAL TEXT FILE =====
   let textResult;
+  beginFileLoad();
   try {
     textResult = await api.readFile(filePath);
   } catch (err) {
     console.error('readFile threw:', err);
     showToast(`Error reading ${fileName}: ${err}`, 'error');
     return;
+  } finally {
+    endFileLoad();
   }
 
   if (!textResult.success) {
@@ -597,7 +827,7 @@ async (fileId: string, fileName: string) => {
     }));
   }
 },
-[rootTrees, openFiles, showToast]
+[rootTrees, openFiles, showToast, beginFileLoad, endFileLoad]
 );
   
 
@@ -610,8 +840,14 @@ async (fileId: string, fileName: string) => {
 
 const handleOpenFileByPath = useCallback(
   (filePath: string) => {
-    if (rootTrees.length === 0) return;
     const target = normalizePath(filePath);
+    const alreadyOpenFile = openFiles.find((file) => normalizePath(file.path) === target);
+    if (alreadyOpenFile) {
+      setActiveFileId(alreadyOpenFile.id);
+      return;
+    }
+
+    if (rootTrees.length === 0) return;
 
     const findFileByPath = (node: FileTreeNode, path: string): FileTreeNode | null => {
       if (normalizePath(node.path) === path) return node;
@@ -636,8 +872,48 @@ const handleOpenFileByPath = useCallback(
     console.log('NODE NOT FOUND for path:', target);
     showToast('Navigating to problem');
   },
-  [rootTrees, openFileById, showToast]
+  [rootTrees, openFileById, openFiles, showToast]
 );
+
+  const handleOpenSharedFile = useCallback(async (sharedPath: string) => {
+    if (!room) return;
+    const existing = openFiles.find(
+      (file) =>
+        file.isShared &&
+        file.sharedRoomId === room.id &&
+        file.sharedPath === sharedPath,
+    );
+    if (existing) {
+      setActiveFileId(existing.id);
+      return;
+    }
+
+    try {
+      const response = await collaborationApi.getSharedFile(room.id, sharedPath);
+      if (!response.success) throw new Error("Could not load the shared file");
+      const sharedFile = response.data;
+      const id = `shared:${room.id}:${sharedPath}`;
+      const file: OpenFile = {
+        id,
+        path: `/__c2x_shared__/${room.id}/${sharedPath}`,
+        name: sharedFile.name,
+        language: languageFromFileName(sharedFile.name),
+        content: sharedFile.content,
+        isDirty: false,
+        isShared: true,
+        sharedRoomId: room.id,
+        sharedPath,
+      };
+      setOpenFiles((current) =>
+        current.some((item) => item.id === id) ? current : [...current, file],
+      );
+      setActiveFileId(id);
+    } catch (openError) {
+      const message =
+        openError instanceof Error ? openError.message : "Could not open the shared file";
+      showToast(message, "error");
+    }
+  }, [openFiles, room, showToast]);
 
   // ============================================================
   // 4. HANDLE DIFF OPENING - For Timeline Save entries
@@ -806,69 +1082,17 @@ const handleOpenFileByPath = useCallback(
     showToast('Opened settings.json', 'success');
   }, [openFiles, showToast]);
 
-  // ===== OPEN SETTINGS AS NORMAL FILE =====
   const handleOpenSettings = useCallback(() => {
-    const existing = openFiles.find(f => f.language === "settings" && f.name === "Settings");
-    if (existing) {
-      setActiveFileId(existing.id);
-      return;
-    }
-    const settingsFile: OpenFile = {
-      id: `settings-editor-${Date.now()}`,
-      path: "Settings",
-      name: "Settings",
-      language: "settings",
-      content: "",
-      isDirty: false,
-    };
-    setOpenFiles((prev) => [...prev, settingsFile]);
-    setActiveFileId(settingsFile.id);
-    showToast('Opened Settings', 'success');
-  }, [openFiles, showToast]);
+    EditorTabManager.openEditor("settings");
+  }, []);
 
-  // ===== OPEN PROFILES AS NORMAL FILE =====
   const handleOpenProfiles = useCallback(() => {
-    const existing = openFiles.find(f => f.language === "profiles" && f.name === "Profiles");
-    if (existing) {
-      setActiveFileId(existing.id);
-      return;
-    }
+    EditorTabManager.openEditor("profiles");
+  }, []);
 
-    const profilesFile: OpenFile = {
-      id: `profiles-editor-${Date.now()}`,
-      path: "Profiles",
-      name: "Profiles",
-      language: "profiles",
-      content: "",
-      isDirty: false,
-    };
-
-    setOpenFiles((prev) => [...prev, profilesFile]);
-    setActiveFileId(profilesFile.id);
-    showToast('Opened Profiles', 'success');
-  }, [openFiles, showToast]);
-
-  // ===== OPEN KEYBOARD SHORTCUTS AS NORMAL FILE =====
   const handleOpenKeyboardShortcuts = useCallback(() => {
-    const existing = openFiles.find(f => f.language === "keyboard-shortcuts" && f.name === "Keyboard Shortcuts");
-    if (existing) {
-      setActiveFileId(existing.id);
-      return;
-    }
-
-    const shortcutsFile: OpenFile = {
-      id: `keyboard-shortcuts-editor-${Date.now()}`,
-      path: "Keyboard Shortcuts",
-      name: "Keyboard Shortcuts",
-      language: "keyboard-shortcuts",
-      content: "",
-      isDirty: false,
-    };
-
-    setOpenFiles((prev) => [...prev, shortcutsFile]);
-    setActiveFileId(shortcutsFile.id);
-    showToast('Opened Keyboard Shortcuts', 'success');
-  }, [openFiles, showToast]);
+    EditorTabManager.openEditor("keyboardShortcuts");
+  }, []);
 
   // ===== LISTEN FOR OPEN SETTINGS.JSON EVENTS =====
   useEffect(() => {
@@ -918,25 +1142,11 @@ const handleOpenFileByPath = useCallback(
     };
   }, [handleOpenKeyboardShortcuts]);
 
-  // ===== HANDLE EDITOR TAB MANAGER REQUESTS =====
-  useEffect(() => {
-    const unsubscribe = EditorTabManager.subscribe((request) => {
-      if (request.pageId === 'settings') {
-        handleOpenSettings();
-      } else if (request.pageId === 'settings.json') {
-        handleOpenSettingsJson();
-      } else if (request.pageId === 'profiles') {
-        handleOpenProfiles();
-      } else if (request.pageId === 'keyboardShortcuts') {
-        handleOpenKeyboardShortcuts();
-      }
-    });
-    
-    return unsubscribe;
-  }, [handleOpenSettings, handleOpenSettingsJson, handleOpenProfiles, handleOpenKeyboardShortcuts]);
-
   const handleFormattingError = useCallback(
-    (_filePath: string, message: string) => {
+    (filePath: string, message: string) => {
+      window.dispatchEvent(new CustomEvent('codesync:output-message', {
+        detail: { message: `Prettier failed for ${filePath}: ${message}` },
+      }));
       showToast(message, 'error');
     },
     [showToast]
@@ -967,6 +1177,10 @@ const handleOpenFileByPath = useCallback(
     setIsAICollapsed(false);
   }, []);
 
+  const openExtensions = useCallback(() => {
+    void CommandService.execute('workbench.action.openExtensions');
+  }, []);
+
   const toggleTerminal = useCallback(() => setIsTerminalOpen((prev) => !prev), []);
 
   const handleCollaborationClick = useCallback(() => {
@@ -974,20 +1188,329 @@ const handleOpenFileByPath = useCallback(
     setIsRightSidebarOpen(true);
   }, []);
 
-  useRegisterCoreCommands({
-    toggleSidebar: () => setIsSidebarOpen((open) => !open),
-    toggleTerminal,
-    exitCollaborationView: () => setMainPanelView('editor'),
-  });
-  useKeyboardShortcutManager();
+  const createNewTerminal = useCallback(() => {
+    addTerminal(undefined, workspacePath || undefined, undefined, workspacePath);
+  }, [addTerminal, workspacePath]);
+
+  useEffect(() => {
+    const revealTerminal = () => {
+      setIsTerminalOpen(true);
+      setActiveBottomPanel('terminal');
+      useTerminalStore.getState().setActivePanelTab('terminal');
+      useTerminalStore.getState().showPanel();
+    };
+    window.addEventListener('terminal:reveal', revealTerminal);
+    return () => window.removeEventListener('terminal:reveal', revealTerminal);
+  }, []);
+
+  useEffect(() => {
+    const moveTerminalToEditor = () => {
+      setActiveBottomPanel('terminal');
+      useTerminalStore.getState().setActivePanelTab('terminal');
+    };
+    window.addEventListener('terminal:move-to-editor', moveTerminalToEditor);
+    return () => window.removeEventListener('terminal:move-to-editor', moveTerminalToEditor);
+  }, []);
+
+  useEffect(() => {
+    const moveTerminalToPanel = () => {
+      setIsTerminalOpen(true);
+      setActiveBottomPanel('terminal');
+      useTerminalStore.getState().setActivePanelTab('terminal');
+    };
+    window.addEventListener('terminal:move-to-panel', moveTerminalToPanel);
+    return () => window.removeEventListener('terminal:move-to-panel', moveTerminalToPanel);
+  }, []);
+
+  const extensionCommandDisposables = useRef(new Map<string, () => void>());
+  useEffect(() => {
+    const api = window.electronAPI?.extensions;
+    if (!api) return;
+    const syncCommands = (commands: Array<{ id: string; title: string; extensionId: string }>) => {
+      const currentIds = new Set(commands.map((command) => command.id));
+      for (const [id, dispose] of extensionCommandDisposables.current) {
+        if (!currentIds.has(id)) {
+          dispose();
+          extensionCommandDisposables.current.delete(id);
+        }
+      }
+      for (const command of commands) {
+        if (extensionCommandDisposables.current.has(command.id)) continue;
+        const dispose = CommandRegistry.register({
+          id: command.id,
+          title: command.title,
+          category: `Extension: ${command.extensionId}`,
+          run: async () => {
+            try {
+              await api.executeCommand(command.id);
+            } catch (error) {
+              showToast(
+                error instanceof Error ? error.message : 'Extension command failed.',
+                'error',
+              );
+            }
+          },
+        });
+        extensionCommandDisposables.current.set(command.id, dispose);
+      }
+    };
+
+    const removeCommandListener = api.onCommandChange(syncCommands);
+    void api.commands().then(syncCommands).catch((error: unknown) => {
+      console.error('[Extensions] Could not load native extension commands:', error);
+    });
+    const removeRequestListener = api.onRendererRequest((request) => {
+      void (async () => {
+        try {
+          const [first, second, third] = request.args;
+          let value: unknown;
+          if (request.method === 'window.showMessage') {
+            const message = first as { extensionId?: unknown; message?: unknown; type?: unknown } | undefined;
+            if (typeof message?.message !== 'string') throw new TypeError('Extension message must be a string.');
+            const type = message.type === 'error' ? 'error' : 'info';
+            showToast(`[${String(message.extensionId || 'Extension')}] ${message.message}`, type);
+            value = true;
+          } else if (request.method === 'editor.getActiveTextDocument') {
+            const editor = getActiveEditor();
+            const model = editor?.getModel();
+            if (!editor || !model) throw new Error('No active text document is open.');
+            value = {
+              uri: model.uri.toString(),
+              fileName: model.uri.fsPath,
+              languageId: model.getLanguageId(),
+              version: model.getVersionId(),
+              lineCount: model.getLineCount(),
+              text: model.getValue(),
+              position: editor.getPosition(),
+              selection: editor.getSelection(),
+            };
+          } else if (request.method === 'editor.insertText') {
+            const editor = getActiveEditor();
+            if (!editor?.getModel()) throw new Error('No active text document is open.');
+            const selection = editor.getSelection();
+            if (!selection) throw new Error('The active editor has no selection.');
+            value = editor.executeEdits('c2x-extension', [{
+              range: selection,
+              text: first,
+              forceMoveMarkers: true,
+            }]);
+          } else if (request.method === 'editor.setSelection') {
+            const editor = getActiveEditor();
+            const model = editor?.getModel();
+            const range = first as {
+              startLineNumber: number;
+              startColumn: number;
+              endLineNumber: number;
+              endColumn: number;
+            } | undefined;
+            if (!editor || !model || !range ||
+                !Number.isInteger(range.startLineNumber) ||
+                !Number.isInteger(range.startColumn) ||
+                !Number.isInteger(range.endLineNumber) ||
+                !Number.isInteger(range.endColumn)) {
+              throw new TypeError('Editor selection must contain integer start and end positions.');
+            }
+            const startLineNumber = Math.max(1, Math.min(model.getLineCount(), range.startLineNumber));
+            const endLineNumber = Math.max(1, Math.min(model.getLineCount(), range.endLineNumber));
+            const normalized = {
+              startLineNumber,
+              startColumn: Math.max(1, Math.min(model.getLineMaxColumn(startLineNumber), range.startColumn)),
+              endLineNumber,
+              endColumn: Math.max(1, Math.min(model.getLineMaxColumn(endLineNumber), range.endColumn)),
+            };
+            editor.setSelection(normalized);
+            editor.focus();
+            value = true;
+          } else if (request.method === 'editor.revealLine') {
+            const editor = getActiveEditor();
+            const model = editor?.getModel();
+            if (!editor || !model || !Number.isInteger(first)) throw new TypeError('Line number must be an integer.');
+            const requestedLine = first as number;
+            const line = Math.max(1, Math.min(model.getLineCount(), requestedLine));
+            editor.revealLineInCenter(line);
+            editor.setPosition({ lineNumber: line, column: 1 });
+            value = true;
+          } else if (request.method === 'settings.get') {
+            if (typeof first !== 'string' || !SETTINGS_SCHEMA.some((setting) => setting.id === first)) {
+              throw new Error('Unknown C2X setting.');
+            }
+            value = SettingsStore.get(first);
+          } else if (request.method === 'settings.set') {
+            const definition = typeof first === 'string'
+              ? SETTINGS_SCHEMA.find((setting) => setting.id === first)
+              : undefined;
+            const scope = third === 'workspace' ? 'workspace' : 'user';
+            if (!definition || (scope === 'workspace' && !supportsWorkspaceScope(definition))) {
+              throw new Error('Unknown setting or unsupported setting scope.');
+            }
+            if (typeof second !== 'boolean' && typeof second !== 'number' && typeof second !== 'string') {
+              throw new TypeError('C2X setting values must be strings, numbers, or booleans.');
+            }
+            SettingsStore.set(first as string, second, scope);
+            if (SettingsStore.get(first as string) !== second) throw new Error('C2X rejected the setting value.');
+            value = true;
+          } else {
+            throw new Error(`Unsupported renderer-backed extension operation: ${request.method}`);
+          }
+          await api.respondRendererRequest(request.requestId, { success: true, value });
+        } catch (error) {
+          await api.respondRendererRequest(request.requestId, {
+            success: false,
+            error: error instanceof Error ? error.message : 'Extension renderer operation failed.',
+          });
+        }
+      })();
+    });
+
+    return () => {
+      removeCommandListener();
+      removeRequestListener();
+      for (const dispose of extensionCommandDisposables.current.values()) dispose();
+      extensionCommandDisposables.current.clear();
+    };
+  }, [showToast]);
+
+  useEffect(() => {
+    const api = window.electronAPI?.extensions;
+    if (!api) return;
+    const disposables = new Map<string, { dispose(): void }>();
+    const removeLanguageListener = api.onLanguageConfiguration((item) => {
+      const monaco = getMonacoInstance();
+      if (!monaco || typeof item.language !== 'string') return;
+      const key = `${item.extensionId}:${item.language}`;
+      if (item.action === 'unregister') {
+        disposables.get(key)?.dispose();
+        disposables.delete(key);
+        return;
+      }
+      const config = item.configuration;
+      if (!config || typeof config !== 'object') return;
+      disposables.get(key)?.dispose();
+      disposables.set(key, monaco.languages.setLanguageConfiguration(item.language, config));
+    });
+    const removeStatusListener = api.onRuntimeStatus(({ id, status }) => {
+      if (status.state === 'active' || status.state === 'running' || status.state === 'activating') return;
+      const prefix = `${id}:`;
+      for (const [key, disposable] of disposables) {
+        if (!key.startsWith(prefix)) continue;
+        disposable.dispose();
+        disposables.delete(key);
+      }
+    });
+    return () => {
+      removeLanguageListener();
+      removeStatusListener();
+      for (const disposable of disposables.values()) disposable.dispose();
+    };
+  }, [activeMonacoState, getMonacoInstance]);
+
+  useEffect(() => {
+    const api = window.electronAPI?.extensions;
+    const monaco = getMonacoInstance();
+    if (!api || !monaco) return;
+    const markerOwners = new Set<string>();
+    const removeDiagnosticsListener = api.onDiagnostics((event) => {
+      const model = monaco.editor.getModels().find(
+        (candidate: { uri: { toString(): string } }) => candidate.uri.toString() === event.uri,
+      );
+      if (!model) return;
+      const owner = `c2x-extension:${event.extensionId}`;
+      markerOwners.add(owner);
+      const severity = monaco.MarkerSeverity;
+      const markers = event.diagnostics.map((diagnostic) => {
+        const startLineNumber = Number(diagnostic.startLineNumber ?? diagnostic.line ?? 1);
+        const startColumn = Number(diagnostic.startColumn ?? diagnostic.column ?? 1);
+        const endLineNumber = Number(diagnostic.endLineNumber ?? startLineNumber);
+        const endColumn = Number(diagnostic.endColumn ?? startColumn);
+        if (![startLineNumber, startColumn, endLineNumber, endColumn].every(Number.isInteger) ||
+            typeof diagnostic.message !== 'string') return null;
+        const validStartLine = Math.max(1, Math.min(model.getLineCount(), startLineNumber));
+        const validEndLine = Math.max(validStartLine, Math.min(model.getLineCount(), endLineNumber));
+        const validStartColumn = Math.max(1, Math.min(model.getLineMaxColumn(validStartLine), startColumn));
+        const validEndColumn = Math.max(
+          validEndLine === validStartLine ? validStartColumn : 1,
+          Math.min(model.getLineMaxColumn(validEndLine), endColumn),
+        );
+        const level = String(diagnostic.severity ?? 'error').toLowerCase();
+        return {
+          startLineNumber: validStartLine,
+          startColumn: validStartColumn,
+          endLineNumber: validEndLine,
+          endColumn: validEndColumn,
+          message: diagnostic.message.slice(0, 4000),
+          severity: level === 'warning' || level === '2' ? severity.Warning
+            : level === 'info' || level === 'information' || level === '3' ? severity.Info
+              : level === 'hint' || level === '4' ? severity.Hint : severity.Error,
+          source: `C2X Extension: ${event.extensionId}`,
+          code: typeof diagnostic.code === 'string' || typeof diagnostic.code === 'number'
+            ? String(diagnostic.code)
+            : undefined,
+        };
+      }).filter((marker): marker is NonNullable<typeof marker> => marker !== null);
+      monaco.editor.setModelMarkers(model, owner, markers);
+    });
+    const removeStatusListener = api.onRuntimeStatus(({ id, status }) => {
+      if (status.state === 'active' || status.state === 'running' || status.state === 'activating') return;
+      const owner = `c2x-extension:${id}`;
+      for (const model of monaco.editor.getModels()) monaco.editor.setModelMarkers(model, owner, []);
+      markerOwners.delete(owner);
+    });
+    return () => {
+      removeDiagnosticsListener();
+      removeStatusListener();
+      for (const owner of markerOwners) {
+        for (const model of monaco.editor.getModels()) monaco.editor.setModelMarkers(model, owner, []);
+      }
+    };
+  }, [activeMonacoState, getMonacoInstance]);
+
+  useEffect(() => {
+    const api = window.electronAPI?.extensions;
+    if (!api) return;
+    void api.emitEvent('workspace.changed', { path: workspacePath });
+  }, [workspacePath]);
+
+  useEffect(() => {
+    const api = window.electronAPI?.extensions;
+    if (!api) return;
+    void api.emitEvent('editor.changed', {
+      path: activeFileInfo?.path ?? null,
+      language: activeFileInfo?.language ?? null,
+      position: getActiveEditor()?.getPosition?.() ?? null,
+    });
+  }, [activeFileInfo?.path, activeFileInfo?.language, activeFileId, activeEditorState, openFiles]);
+
+  useEffect(() => {
+    const api = window.electronAPI?.extensions;
+    if (!api || !activeFileInfo?.path) return;
+    void api.emitEvent('file.opened', {
+      path: activeFileInfo.path,
+      language: activeFileInfo.language ?? null,
+    });
+  }, [activeFileInfo?.path, activeFileInfo?.language]);
+
+  useEffect(() => {
+    const api = window.electronAPI?.extensions;
+    if (!api || typeof mainPanelView !== 'string') return;
+    void api.emitEvent('view.opened', { viewId: mainPanelView });
+  }, [mainPanelView]);
+
+  useEffect(() => {
+    const api = window.electronAPI?.extensions;
+    if (!api) return;
+    return api.onDebugOutput(({ extensionId, message }) => {
+      window.dispatchEvent(new CustomEvent('c2x-extension-debug-output', {
+        detail: { extensionId, message },
+      }));
+    });
+  }, []);
+
+  const pendingKeybinding = useKeyboardShortcutManager(isSidebarOpen);
 
   const handleCloseCollaboration = useCallback(() => {
-    if (isInRoom) {
-      leaveRoom();
-    }
     setMainPanelView('editor');
     setIsRightSidebarOpen(false);
-  }, [isInRoom, leaveRoom]);
+  }, []);
 
   const showCollaborationPanel = useCallback(() => {
     setMainPanelView('collaboration');
@@ -1263,7 +1786,8 @@ const handleOpenFileByPath = useCallback(
           
           setWorkspace(session.workspacePath);
           console.log('[Session] Workspace restored to store:', session.workspacePath);
-          
+
+          let restorationRoots: FileTreeNode[] = [result.tree];
           if (session.rootPaths.length > 1) {
             const loadedRoots: FileTreeNode[] = [];
             for (const rootPath of session.rootPaths) {
@@ -1276,6 +1800,7 @@ const handleOpenFileByPath = useCallback(
             }
             if (loadedRoots.length > 0) {
               setRootTrees(loadedRoots);
+              restorationRoots = loadedRoots;
             }
           } else {
             setRootTrees([result.tree]);
@@ -1307,17 +1832,20 @@ const handleOpenFileByPath = useCallback(
               return null;
             };
 
-            const filesToOpen: FileTreeNode[] = [];
+            const filesToOpen: Array<{ node: FileTreeNode | null; editor: WorkspaceSession['openEditors'][number] }> = [];
             const restoredIds = new Set<string>();
 
             for (const editor of session.openEditors) {
               if (restoredIds.has(editor.id)) continue;
               restoredIds.add(editor.id);
 
-              if (editor.isUntitled) continue;
+              if (editor.isUntitled) {
+                filesToOpen.push({ node: null, editor });
+                continue;
+              }
 
               let foundNode: FileTreeNode | null = null;
-              for (const root of rootTrees.length > 0 ? rootTrees : [result.tree]) {
+              for (const root of restorationRoots) {
                 if (root) {
                   const node = findNodeInTree(root, editor.path);
                   if (node) {
@@ -1328,74 +1856,87 @@ const handleOpenFileByPath = useCallback(
               }
 
               if (foundNode) {
-                filesToOpen.push(foundNode);
+                filesToOpen.push({ node: foundNode, editor });
               }
             }
 
-            for (const node of filesToOpen) {
-              const alreadyOpen = openFiles.some(f => f.id === node.id);
-              if (!alreadyOpen) {
-                try {
-                  if (!isImageFile(node.name)) {
-                    const readResult = await api.readFile(node.path);
-                    if (readResult.success) {
-                      const newFile: OpenFile = {
-                        id: node.id,
-                        path: node.path,
-                        name: node.name,
-                        language: languageFromFileName(node.name),
-                        content: readResult.content || '',
-                        isDirty: false,
-                      };
-                      setOpenFiles((prev) => {
-                        if (prev.some(f => f.id === node.id)) return prev;
-                        return [...prev, newFile];
-                      });
-                    }
-                  } else {
-                    try {
-                      const imageResult = await api.readImage(node.path);
-                      if (imageResult.success && imageResult.data) {
-                        const newFile: OpenFile = {
-                          id: node.id,
-                          path: node.path,
-                          name: node.name,
-                          language: 'image',
-                          content: imageResult.data,
-                          isDirty: false,
-                          isImage: true,
-                          imageSrc: imageResult.data,
-                          imageMimeType: imageResult.mimeType,
-                          imageSize: imageResult.size || 0,
-                        };
-                        setOpenFiles((prev) => {
-                          if (prev.some(f => f.id === node.id)) return prev;
-                          return [...prev, newFile];
-                        });
-                      }
-                    } catch (imgErr) {
-                      console.error(`[Session] Failed to open image:`, imgErr);
-                    }
-                  }
-                } catch (err) {
-                  console.error(`[Session] Failed to open ${node.path}:`, err);
+            const restoredFiles: Array<OpenFile | null> = await Promise.all(filesToOpen.map(async ({ node, editor }): Promise<OpenFile | null> => {
+              try {
+                if (!node) {
+                  return {
+                    id: editor.id,
+                    path: editor.path,
+                    name: editor.name,
+                    language: editor.language || 'plaintext',
+                    content: editor.content || '',
+                    isDirty: editor.isDirty ?? Boolean(editor.content),
+                    isUntitled: true,
+                  };
                 }
+
+                if (!isImageFile(node.name)) {
+                  const readResult = await api.readFile(node.path);
+                  if (!readResult.success) return null;
+                  return {
+                    id: node.id,
+                    path: node.path,
+                    name: node.name,
+                    language: editor.language || languageFromFileName(node.name),
+                    content: editor.isDirty && editor.content !== undefined
+                      ? editor.content
+                      : readResult.content || '',
+                    isDirty: editor.isDirty ?? false,
+                    isUntitled: editor.isUntitled,
+                  } satisfies OpenFile;
+                }
+
+                const imageResult = await api.readImage(node.path);
+                if (!imageResult.success || !imageResult.data) return null;
+                return {
+                  id: node.id,
+                  path: node.path,
+                  name: node.name,
+                  language: 'image',
+                  content: imageResult.data,
+                  isDirty: editor.isDirty ?? false,
+                  isImage: true,
+                  imageSrc: imageResult.data,
+                  imageMimeType: imageResult.mimeType,
+                  imageSize: imageResult.size || 0,
+                } satisfies OpenFile;
+              } catch (err) {
+                console.error(`[Session] Failed to restore ${editor.path}:`, err);
+                return null;
               }
-            }
+            }));
+
+            const validRestoredFiles = restoredFiles.filter((file): file is OpenFile => file !== null);
+            const missingEditors = session.openEditors.length - filesToOpen.length;
+            setOpenFiles((previous) => {
+              const existingIds = new Set(previous.map((file) => file.id));
+              const restoredIds = new Set(validRestoredFiles.map((file) => file.id));
+              return [
+                ...previous.filter((file) => !restoredIds.has(file.id)),
+                ...validRestoredFiles.filter((file) => !existingIds.has(file.id)),
+              ];
+            });
 
             if (session.activeEditorId) {
-              const activeExists = filesToOpen.some(node => node.id === session.activeEditorId);
+              const activeExists = validRestoredFiles.some(file => file.id === session.activeEditorId);
               if (activeExists) {
                 setActiveFileId(session.activeEditorId);
-              } else if (filesToOpen.length > 0) {
-                setActiveFileId(filesToOpen[0].id);
+              } else if (validRestoredFiles.length > 0) {
+                setActiveFileId(validRestoredFiles[0].id);
               }
-            } else if (filesToOpen.length > 0) {
-              setActiveFileId(filesToOpen[0].id);
+            } else if (validRestoredFiles.length > 0) {
+              setActiveFileId(validRestoredFiles[0].id);
             }
 
-            if (filesToOpen.length > 0) {
-              showToast(`Restored ${filesToOpen.length} editor${filesToOpen.length > 1 ? 's' : ''}`, 'info');
+            if (validRestoredFiles.length > 0) {
+              showToast(`Restored ${validRestoredFiles.length} editor${validRestoredFiles.length > 1 ? 's' : ''}`, 'info');
+            }
+            if (missingEditors > 0) {
+              showToast(`${missingEditors} previously open file${missingEditors > 1 ? 's were' : ' was'} not found and skipped`, 'info');
             }
           }
 
@@ -1471,13 +2012,34 @@ const handleOpenFileByPath = useCallback(
 
   // ===== Load recent files from electron store =====
   const loadRecentFiles = useCallback(async () => {
-    const api = window.electronAPI;
-    if (!api) return;
+    const electronApi = window.electronAPI;
     try {
       console.log('Loading recent files...');
-      const files = await api.getRecentFiles();
-      console.log('Recent files loaded:', files);
-      setRecentFiles(files || []);
+      let loadedFiles: RecentFile[] = [];
+
+      try {
+        const storedToken = await electronApi?.getStore?.('authToken');
+        if (storedToken) {
+          const response = await httpApi.get('/workspaces/recent');
+          if (response.data?.success && Array.isArray(response.data?.data)) {
+            loadedFiles = response.data.data.map((w: any) => ({
+              id: String(w.id),
+              name: w.name,
+              path: w.path,
+            }));
+            console.log('✅ Account-synced recent workspaces loaded from backend:', loadedFiles);
+          }
+        }
+      } catch (backendErr) {
+        console.debug('Backend recent workspaces fetch skipped/unavailable, falling back to local storage.');
+      }
+
+      if (!loadedFiles.length && electronApi?.getRecentFiles) {
+        const localFiles = await electronApi.getRecentFiles();
+        loadedFiles = localFiles || [];
+      }
+
+      setRecentFiles(loadedFiles);
       setRecentFilesLoaded(true);
     } catch (err) {
       console.error('Failed to load recent files:', err);
@@ -1492,7 +2054,15 @@ const handleOpenFileByPath = useCallback(
       const api = window.electronAPI;
       if (!api) return;
       console.log('📂 loadTree called with path:', folderPath);
-      const result = await api.readTree(folderPath);
+      workspaceScanCountRef.current += 1;
+      setWorkspaceScanCount(workspaceScanCountRef.current);
+      let result;
+      try {
+        result = await api.readTree(folderPath);
+      } finally {
+        workspaceScanCountRef.current = Math.max(0, workspaceScanCountRef.current - 1);
+        setWorkspaceScanCount(workspaceScanCountRef.current);
+      }
       if (result.success && result.tree) {
         const newTree = result.tree;
         console.log('📂 Tree loaded successfully:', newTree.name);
@@ -1500,6 +2070,9 @@ const handleOpenFileByPath = useCallback(
         if (!options.addToWorkspace) {
           setWorkspace(folderPath);
           console.log('[IDEWorkspace] Workspace set to:', folderPath);
+        } else if (!workspacePath) {
+          setWorkspace(folderPath);
+          console.log('[IDEWorkspace] Primary workspace root set to:', folderPath);
         } else {
           console.log('[IDEWorkspace] Added folder to multi-root workspace:', folderPath);
         }
@@ -1514,6 +2087,23 @@ const handleOpenFileByPath = useCallback(
           return [newTree];
         });
         setExpandedFolders(new Set([newTree.id]));
+
+        // Sync account-level recent workspace with backend if authenticated
+        try {
+          const storedToken = await window.electronAPI?.getStore?.('authToken');
+          if (storedToken) {
+            await httpApi.post('/workspaces/recent', {
+              projectId: newTree.id,
+              workspaceId: newTree.path,
+              name: newTree.name,
+              path: newTree.path,
+            });
+            console.log('✅ Recent workspace synced to backend for authenticated user');
+          }
+        } catch (syncErr) {
+          console.warn('Failed to sync recent workspace to backend:', syncErr);
+        }
+
         await loadRecentFiles();
         showToast(`Opened folder: ${newTree.name}`, 'success');
         
@@ -1524,7 +2114,7 @@ const handleOpenFileByPath = useCallback(
         showToast(result.error ?? 'Failed to open folder', 'error');
       }
     },
-    [loadRecentFiles, showToast, setWorkspace]
+    [loadRecentFiles, showToast, setWorkspace, workspacePath]
   );
 
   const refreshTrees = useCallback(async () => {
@@ -1534,7 +2124,10 @@ const handleOpenFileByPath = useCallback(
     setRootTrees((prev) =>
       results.map((res, i) => (res.success && res.tree ? res.tree : prev[i]))
     );
-  }, [rootTrees]);
+    if (workspacePath && !isFocusMode) {
+      void useGitStore.getState().refresh(workspacePath);
+    }
+  }, [rootTrees, workspacePath, isFocusMode]);
 
   const handleRemoveRecentFile = useCallback(
     async (path: string) => {
@@ -1567,8 +2160,10 @@ const handleOpenFileByPath = useCallback(
       try {
         const api = window.electronAPI;
         if (api) {
-          const result = await api.readTree(path);
-          if (result.success && result.tree) {
+          const result = api.validatePath
+            ? await api.validatePath(path)
+            : await api.readTree(path);
+          if (result.success) {
             await loadTree(path);
             showToast(`Opened: ${path.split(/[/\\]/).pop()}`, 'success');
           } else {
@@ -1599,7 +2194,8 @@ const handleOpenFileByPath = useCallback(
     }
   }, [showToast]);
 
-  const handleOpenCloneModal = useCallback(() => {
+  const handleOpenCloneModal = useCallback((repoUrl?: string) => {
+    setInitialCloneUrl(repoUrl || '');
     setShowCloneModal(true);
     setCloneError(null);
     setCloneProgress('');
@@ -1620,6 +2216,7 @@ const handleOpenFileByPath = useCallback(
 
         if (result.success) {
           setRootTrees(result.tree ? [result.tree] : []);
+          if (result.path) setWorkspace(result.path);
           setCurrentWorkspaceFilePath(null);
           showToast(`Repository cloned successfully to ${targetPath}`, 'success');
           setShowCloneModal(false);
@@ -1640,7 +2237,7 @@ const handleOpenFileByPath = useCallback(
         setIsCloning(false);
       }
     },
-    [showToast, loadRecentFiles]
+    [showToast, loadRecentFiles, setWorkspace]
   );
 
   useEffect(() => {
@@ -1998,12 +2595,13 @@ useEffect(() => {
     }
 
     setRootTrees([]);
+    setWorkspace(folders[0].path);
     for (const folder of folders) {
       await loadTree(folder.path, { addToWorkspace: true });
     }
     setCurrentWorkspaceFilePath(filePath);
     showToast(`Opened workspace: ${filePath.split(/[/\\]/).pop()}`, 'success');
-  }, [loadTree, showToast]);
+  }, [loadTree, setWorkspace, showToast]);
 
   const handleSaveWorkspaceAs = useCallback(async () => {
     const api = window.electronAPI;
@@ -2156,9 +2754,13 @@ const handleCloseFolder = useCallback(async () => {
     
     setRootTrees(prev => prev.filter((_, i) => i !== index));
     
-    if (rootTrees.length - 1 === 1) {
-      const remainingRoot = rootTrees.filter((_, i) => i !== index);
-      setWorkspace(remainingRoot[0].path);
+    const remainingRoots = rootTrees.filter((_, i) => i !== index);
+    if (remainingRoots.length === 1 || normalizePath(folderToClose.path) === normalizePath(workspacePath || '')) {
+      if (remainingRoots.length > 0) {
+        setWorkspace(remainingRoots[0].path);
+      } else {
+        clearWorkspace();
+      }
     }
     
     showToast(`Closed folder: ${folderToClose.name}`, 'success');
@@ -2181,7 +2783,7 @@ const handleCloseFolder = useCallback(async () => {
     
     showToast('Folder closed - session cleared', 'success');
   }
-}, [rootTrees, openFiles, activeFileId, showToast, clearWorkspace, setWorkspace]);
+}, [rootTrees, openFiles, activeFileId, showToast, clearWorkspace, setWorkspace, workspacePath]);
 
   const handleNewWindowWithProfile = useCallback(() => {
     showToast('Profiles are not supported yet — opening a default new window.', 'info');
@@ -2196,6 +2798,13 @@ const handleCloseFolder = useCallback(async () => {
     window.electronAPI?.exitApp?.();
   }, []);
 
+  const showRunToast = useCallback((
+    message: string,
+    type: ToastData['type'] = 'info',
+  ) => {
+    showToast(message, type, undefined, true);
+  }, [showToast]);
+
   const handleRun = useCallback(async () => {
     console.log('[IDEWorkspace] Run button clicked - Smart Run System');
 
@@ -2204,15 +2813,15 @@ const handleCloseFolder = useCallback(async () => {
       const session = await runCurrentFile();
 
       if (!session) {
-        showToast('No runnable configuration found', 'info');
+        showRunToast('No runnable configuration found');
       } else {
-        showToast(`Running: ${session.name}`, 'success');
+        showRunToast(`Running: ${session.name}`, 'success');
       }
     } catch (error) {
       console.error('[IDEWorkspace] Run failed:', error);
-      showToast(error instanceof Error ? error.message : 'Unable to start the project', 'error');
+      showRunToast(error instanceof Error ? error.message : 'Unable to start the project', 'error');
     }
-  }, [runCurrentFile, setIsTerminalOpen, showToast]);
+  }, [runCurrentFile, setIsTerminalOpen, showRunToast]);
 
   const handleGoLive = useCallback(() => {
     if (activeFileInfo?.name.toLowerCase() === 'index.html') {
@@ -2256,7 +2865,7 @@ const handleCloseFolder = useCallback(async () => {
     const selection = editor?.getSelection?.();
     const model = editor?.getModel?.();
     if (!selection || !model || selection.isEmpty?.()) {
-      showToast('Select code in the editor first', 'info');
+      showRunToast('Select code in the editor first');
       return;
     }
     const selectedText = model.getValueInRange(selection).trim();
@@ -2264,7 +2873,7 @@ const handleCloseFolder = useCallback(async () => {
     const language = model.getLanguageId?.() || '';
     const command = language.includes('python') ? `python -c "${selectedText.replace(/"/g, '\\"').replace(/\r?\n/g, '; ')}"` : `node -e "${selectedText.replace(/"/g, '\\"').replace(/\r?\n/g, '; ')}"`;
     await runInTerminal(command);
-  }, [runInTerminal, showToast]);
+  }, [runInTerminal, showRunToast]);
 
   const handleSelectDebugger = useCallback(async (debuggerId: string) => {
     if (debuggerId === 'node' || debuggerId === 'python') {
@@ -2275,17 +2884,17 @@ const handleCloseFolder = useCallback(async () => {
       if (activeFileInfo?.name.toLowerCase() === 'index.html') {
         window.dispatchEvent(new CustomEvent('openLiveServer', { detail: { path: activeFileInfo.path } }));
       } else {
-        showToast('Open index.html to debug a web app', 'info');
+        showRunToast('Open index.html to debug a web app');
       }
       return;
     }
-    showToast(`${debuggerId} debugger is not configured in this workspace`, 'info');
-  }, [activeFileInfo, handleRun, showToast]);
+    showRunToast(`${debuggerId} debugger is not configured in this workspace`);
+  }, [activeFileInfo, handleRun, showRunToast]);
 
   const handleJavaScriptDebugTerminal = useCallback(async () => {
     await runInTerminal('node --inspect');
-    showToast('JavaScript Debug Terminal started', 'success');
-  }, [runInTerminal, showToast]);
+    showRunToast('JavaScript Debug Terminal started', 'success');
+  }, [runInTerminal, showRunToast]);
 
   const handleDebugUrl = useCallback((url: string) => {
     window.dispatchEvent(new CustomEvent('openLocalhostPreview', { detail: { url } }));
@@ -2294,8 +2903,8 @@ const handleCloseFolder = useCallback(async () => {
   const handleShowRunningTasks = useCallback(() => {
     const running = terminals.filter((terminal) => terminal.status === 'running').length;
     setIsTerminalOpen(true);
-    showToast(`${running} running terminal task${running === 1 ? '' : 's'}`, 'info');
-  }, [setIsTerminalOpen, showToast, terminals]);
+    showRunToast(`${running} running terminal task${running === 1 ? '' : 's'}`);
+  }, [setIsTerminalOpen, showRunToast, terminals]);
 
   const handleRestartRunningTask = useCallback(async () => {
     stopRun();
@@ -2304,16 +2913,16 @@ const handleCloseFolder = useCallback(async () => {
 
   const handleTerminateTask = useCallback(() => {
     stopRun();
-    showToast('Running task terminated', 'info');
-  }, [showToast, stopRun]);
+    showRunToast('Running task terminated');
+  }, [showRunToast, stopRun]);
 
   const handleNewTerminalWindow = useCallback(() => {
     window.electronAPI?.openNewWindow?.(workspacePath || null);
   }, [workspacePath]);
 
   const handleConfigureTasks = useCallback(() => {
-    showToast('Task configuration uses package.json scripts and project files', 'info');
-  }, [showToast]);
+    showRunToast('Task configuration uses package.json scripts and project files');
+  }, [showRunToast]);
 
   const handleFileSelect = useCallback(
     (item: FileItem) => {
@@ -2376,23 +2985,56 @@ const handleCloseFolder = useCallback(async () => {
       }
     };
 
+    const handleOpenCollaborationChat = (event: CustomEvent) => {
+      const { roomId, messageId } = event.detail || {};
+      if (typeof roomId !== 'string' || typeof messageId !== 'string') return;
+      void openRoomForMessage(roomId, messageId)
+        .then(() => {
+          setMainPanelView('collaboration');
+          setIsRightSidebarOpen(true);
+          window.setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent('c2x:open-room-chat', {
+                detail: { roomId, messageId },
+              }),
+            );
+          }, 0);
+        })
+        .catch((openError: unknown) => {
+          showToast(
+            openError instanceof Error
+              ? openError.message
+              : 'Could not open the collaboration chat',
+            'error',
+          );
+        });
+    };
+
     window.addEventListener('codesync-navigate', handleNavigate as EventListener);
     window.addEventListener('codesync-hub-navigate', handleHubNavigate as EventListener);
     window.addEventListener('codesync-open-file', handleOpenFileEvent as EventListener);
     window.addEventListener('codesync-open-diff', handleOpenDiffEvent as EventListener);
+    window.addEventListener(
+      'codesync-open-collaboration-chat',
+      handleOpenCollaborationChat as EventListener,
+    );
     return () => {
       window.removeEventListener('codesync-navigate', handleNavigate as EventListener);
       window.removeEventListener('codesync-hub-navigate', handleHubNavigate as EventListener);
       window.removeEventListener('codesync-open-file', handleOpenFileEvent as EventListener);
       window.removeEventListener('codesync-open-diff', handleOpenDiffEvent as EventListener);
+      window.removeEventListener(
+        'codesync-open-collaboration-chat',
+        handleOpenCollaborationChat as EventListener,
+      );
     };
-  }, [handleOpenFileByPath, handleOpenDiff]);
+  }, [handleOpenFileByPath, handleOpenDiff, openRoomForMessage, showToast]);
 
   // Listen for toast events from CodeSync Hub
   useEffect(() => {
     const handleShowToast = (event: CustomEvent) => {
-      const { message, type } = event.detail;
-      showToast(message, type);
+      const { message, type, duration } = event.detail;
+      showToast(message, type, duration);
     };
 
     window.addEventListener('showToast', handleShowToast as EventListener);
@@ -2405,7 +3047,33 @@ const handleCloseFolder = useCallback(async () => {
     async (id: string) => {
       const api = window.electronAPI;
       const file = openFiles.find((f) => f.id === id);
-      if (!file || !api) return;
+      if (!file) return;
+
+      if (file.isShared) {
+        if (collaborationSession?.role === 'viewer') {
+          showToast('Viewers cannot save shared files', 'error');
+          return;
+        }
+        if (!file.sharedRoomId || !file.sharedPath) {
+          showToast(`Could not save ${file.name}: shared file identity is missing`, 'error');
+          return;
+        }
+        try {
+          await collaborationApi.saveSharedFile(file.sharedRoomId, file.sharedPath);
+          setOpenFiles((prev) =>
+            prev.map((item) => item.id === id ? { ...item, isDirty: false } : item),
+          );
+          showToast(`Saved ${file.name} to the shared workspace`, 'success');
+        } catch (saveError) {
+          showToast(
+            saveError instanceof Error ? saveError.message : `Failed to save ${file.name}`,
+            'error',
+          );
+        }
+        return;
+      }
+
+      if (!api) return;
 
       if (file.isUntitled) {
         const savePath = await api.saveFileDialog?.(file.name);
@@ -2474,6 +3142,9 @@ const handleCloseFolder = useCallback(async () => {
 
       const result = await api.writeFile(file.path, contentToSave);
       if (result.success) {
+        if (workspacePath && !isFocusMode) {
+          void useGitStore.getState().refresh(workspacePath);
+        }
         timelineSaveRecorderRef.current?.(file.path, contentToSave);
         setOpenFiles((prev) =>
           prev.map((f) => (f.id === id ? { ...f, content: contentToSave, isDirty: false } : f))
@@ -2503,7 +3174,7 @@ const handleCloseFolder = useCallback(async () => {
         showToast(`Failed to save ${file.name}`, 'error');
       }
     },
-    [openFiles, rootTrees, refreshTrees, showToast]
+    [collaborationSession?.role, isFocusMode, openFiles, rootTrees, refreshTrees, showToast]
   );
 
   const handleSaveAll = useCallback(() => {
@@ -2781,11 +3452,11 @@ const handleCloseAllEditors = useCallback(() => {
     [rootTrees, refreshTrees, showToast]
   );
 
-  const handleReorderTabs = useCallback((fromIndex: number, toIndex: number) => {
+  const handleReorderTabs = useCallback((fromId: string, toId: string) => {
     setOpenFiles((prev) => {
-      if (fromIndex < 0 || toIndex < 0 || fromIndex >= prev.length || toIndex >= prev.length) {
-        return prev;
-      }
+      const fromIndex = prev.findIndex((file) => file.id === fromId);
+      const toIndex = prev.findIndex((file) => file.id === toId);
+      if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return prev;
       const updated = [...prev];
       const [moved] = updated.splice(fromIndex, 1);
       updated.splice(toIndex, 0, moved);
@@ -2910,7 +3581,7 @@ const handleCloseAllEditors = useCallback(() => {
 
   const handleNewUntitledFile = useCallback(
     (extension: string = '', language: string = 'plaintext') => {
-      const id = `untitled-${Date.now()}`;
+      const id = `untitled-${Date.now()}-${untitledCounter.current}`;
       const name = `Untitled-${untitledCounter.current++}${extension}`;
       const newFile: OpenFile = {
         id,
@@ -2967,18 +3638,65 @@ const handleCloseAllEditors = useCallback(() => {
     setNewFolderTrigger((n) => n + 1);
   }, [rootTrees, handleOpenFile]);
 
-  const handleGoToSymbol = useCallback(
-    (symbol: string) => {
-      showToast(`Navigating to symbol: ${symbol}`, 'info');
+  const getSymbols = useCallback(() => {
+    const declarationPatterns = [
+      /^\s*(?:export\s+)?(?:(?:default|declare|abstract|async)\s+)*(class|interface|enum|type|function|const|let|var)\s+([\w$]+)/,
+      /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(def|fn|func)\s+([\w$]+)/,
+      /^\s*(?:pub\s+)?(struct|trait|record)\s+([\w$]+)/,
+    ];
+
+    return openFiles.flatMap((file) => {
+      const results: Array<{ name: string; type: string; file: string; line: number }> = [];
+      file.content.split(/\r?\n/).forEach((line, index) => {
+        for (const pattern of declarationPatterns) {
+          const match = pattern.exec(line);
+          if (match) {
+            results.push({
+              name: match[2],
+              type: match[1].toLowerCase(),
+              file: file.path,
+              line: index + 1,
+            });
+            break;
+          }
+        }
+      });
+      return results;
+    });
+  }, [openFiles]);
+
+  const handleGoToLine = useCallback(
+    (line: number) => {
+      const editor = getActiveEditor();
+      const model = editor?.getModel?.();
+      if (!editor || !model) {
+        showToast('Open a text editor before navigating to a line.', 'info');
+        return;
+      }
+
+      const lineNumber = Math.min(Math.max(1, Math.floor(line)), model.getLineCount());
+      editor.revealLineInCenter(lineNumber);
+      editor.setPosition({ lineNumber, column: 1 });
+      editor.focus();
     },
     [showToast]
   );
 
-  const handleGoToLine = useCallback(
-    (line: number) => {
-      showToast(`Navigating to line: ${line}`, 'info');
+  const handleGoToSymbol = useCallback(
+    (symbol: { name: string; type: string; file: string; line?: number }) => {
+      const targetFile = openFiles.find((file) => file.path === symbol.file);
+      if (!targetFile) {
+        showToast(`Could not open ${symbol.file}.`, 'error');
+        return;
+      }
+
+      setActiveFileId(targetFile.id);
+      if (symbol.line) {
+        const line = symbol.line;
+        window.setTimeout(() => editorPanelRef.current?.goToLine(line), 50);
+      }
     },
-    [showToast]
+    [openFiles, showToast]
   );
 
   const handleRunCommand = useCallback(
@@ -3070,28 +3788,6 @@ const handleCloseAllEditors = useCallback(() => {
 
     return result;
   }, [rootTrees]);
-
-  const getSymbols = useCallback(() => {
-    const allSymbols = [
-      { name: 'IDEWorkspace', type: 'component', file: 'ide/IDEWorkspace.tsx' },
-      { name: 'MenuBar', type: 'component', file: 'ide/MenuBar.tsx' },
-      { name: 'EditorPanel', type: 'component', file: 'ide/EditorPanel.tsx' },
-      { name: 'Sidebar', type: 'component', file: 'ide/Sidebar.tsx' },
-      { name: 'FileExplorer', type: 'component', file: 'ide/FileExplorer.tsx' },
-      { name: 'handleSaveFile', type: 'function', file: 'ide/IDEWorkspace.tsx' },
-      { name: 'handleContentChange', type: 'function', file: 'ide/IDEWorkspace.tsx' },
-      { name: 'handleFileSelect', type: 'function', file: 'ide/IDEWorkspace.tsx' },
-      { name: 'handleFileDelete', type: 'function', file: 'ide/IDEWorkspace.tsx' },
-      { name: 'handleFileRename', type: 'function', file: 'ide/IDEWorkspace.tsx' },
-      { name: 'renderFileTree', type: 'function', file: 'ide/FileExplorer.tsx' },
-      { name: 'toggleFolder', type: 'function', file: 'ide/FileExplorer.tsx' },
-      { name: 'findPathById', type: 'function', file: 'ide/IDEWorkspace.tsx' },
-      { name: 'findNodeById', type: 'function', file: 'ide/IDEWorkspace.tsx' },
-      { name: 'toFileItem', type: 'function', file: 'ide/IDEWorkspace.tsx' },
-    ];
-
-    return allSymbols;
-  }, []);
 
   const getCommands = useCallback(() => {
     return [
@@ -3360,9 +4056,21 @@ const handleFindFileReferences = useCallback((path: string) => {
   useRegisterCoreCommands({
     toggleSidebar: () => setIsSidebarOpen((prev) => !prev),
     toggleTerminal,
+    newTerminal: createNewTerminal,
     exitCollaborationView,
   });
-  useKeyboardShortcutManager();
+  const openGitSourceControl = useCallback(() => {
+    setIsSidebarOpen(true);
+    setActiveSidebarTab('source');
+  }, []);
+  useRegisterGitCommands({
+    workspacePath,
+    activeFilePath: activeFileInfo?.path || null,
+    gitDisabled: isFocusMode,
+    openSourceControl: openGitSourceControl,
+    onOpenDiff: handleOpenDiff,
+    onCloneRepository: handleOpenCloneModal,
+  });
 
   useEffect(() => {
     const hasDirty = openFiles.some((f) => f.isDirty);
@@ -3406,11 +4114,13 @@ const handleFindFileReferences = useCallback((path: string) => {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const target = e.target as HTMLElement;
       if (
         target.tagName === 'INPUT' ||
         target.tagName === 'TEXTAREA' ||
-        target.closest('.monaco-editor')
+        target.isContentEditable ||
+        target.closest('.monaco-editor, .xterm, [role="textbox"]')
       ) {
         return;
       }
@@ -3702,27 +4412,50 @@ const handleFindFileReferences = useCallback((path: string) => {
     }
   }, [showToast]);
 
-  const handlePrettierClick = useCallback(() => {
-    console.log('📋 Prettier clicked');
+  const handlePrettierClick = useCallback(async () => {
     const editor = getMonacoEditor();
-    if (editor && typeof editor.trigger === 'function') {
-      try {
-        editor.trigger('keyboard', 'editor.action.formatDocument', null);
-        showToast('Formatting document with Prettier...', 'info');
-      } catch (e) {
-        console.warn('Prettier format failed:', e);
-        showToast('Prettier: Could not format document', 'error');
-      }
-    } else {
+    const model = editor?.getModel?.();
+    const activeFile = openFiles.find((file) => file.id === activeFileId);
+    const fileName = activeFile?.name || model?.uri.path.split('/').pop() || 'active document';
+
+    const terminalStore = useTerminalStore.getState();
+    setIsTerminalOpen(true);
+    setActiveBottomPanel('output');
+    terminalStore.setActivePanelTab('output');
+    terminalStore.showPanel();
+    if (terminalStore.isPanelCollapsed) terminalStore.toggleCollapse();
+
+    const publishOutput = (message: string) => {
+      window.dispatchEvent(new CustomEvent('codesync:output-message', { detail: { message } }));
+    };
+
+    if (!editor || !model) {
+      publishOutput('Prettier could not run: no active editor document.');
       showToast('Prettier: No editor found', 'error');
+      return;
     }
-  }, [showToast]);
+
+    const formatAction = editor.getAction('editor.action.formatDocument');
+    if (!formatAction) {
+      publishOutput(`Prettier could not run for ${fileName}: formatter is unavailable.`);
+      showToast('Prettier: Formatter is unavailable', 'error');
+      return;
+    }
+
+    publishOutput(`Formatting ${fileName} with Prettier...`);
+    try {
+      await formatAction.run();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      publishOutput(`Prettier failed for ${fileName}: ${message}`);
+      console.error(`Prettier format failed for ${fileName}:`, error);
+      showToast('Prettier: Could not format document', 'error');
+    }
+  }, [activeFileId, openFiles, showToast]);
 
   const handleNotificationsClick = useCallback(() => {
     console.log('📋 Notifications clicked');
-    setNotificationCount(0);
-    showToast('No new notifications', 'info');
-  }, [showToast]);
+  }, []);
 
   const handlePositionClick = useCallback(() => {
     console.log('📋 Position clicked');
@@ -3841,6 +4574,103 @@ const handleFindFileReferences = useCallback((path: string) => {
       : rootTrees.length === 1
         ? rootTrees[0].name
         : `${rootTrees.length} folders (Workspace)`;
+  const activeWorkspaceFile = openFiles.find((file) => file.id === activeFileId);
+  useEffect(() => {
+    setSharedRoomActivePath(null);
+  }, [room?.id]);
+
+  useEffect(() => {
+    const socket = socketService.getSocket();
+    if (!socket) return;
+    const onSharedActiveFile = (event: { roomId: string; filePath: string | null }) => {
+      if (event.roomId === room?.id) setSharedRoomActivePath(event.filePath);
+    };
+    socket.on("shared-files:active", onSharedActiveFile);
+    return () => {
+      socket.off("shared-files:active", onSharedActiveFile);
+    };
+  }, [isConnected, room?.id]);
+
+  useEffect(() => {
+    if (
+      !room ||
+      !activeWorkspaceFile?.isShared ||
+      activeWorkspaceFile.sharedRoomId !== room.id ||
+      !activeWorkspaceFile.sharedPath
+    ) {
+      return;
+    }
+    const socket = socketService.getSocket();
+    if (!socket?.connected) return;
+    socket.emit(
+      "shared-files:activate",
+      { roomId: room.id, filePath: activeWorkspaceFile.sharedPath },
+      (response: { success?: boolean; message?: string }) => {
+        if (response?.success) return;
+        showToast(response?.message || "Could not synchronize the active shared file", "error");
+      },
+    );
+  }, [
+    activeWorkspaceFile?.id,
+    activeWorkspaceFile?.isShared,
+    activeWorkspaceFile?.sharedPath,
+    activeWorkspaceFile?.sharedRoomId,
+    room?.id,
+    showToast,
+  ]);
+  const activeFileSharedPath = activeWorkspaceFile?.sharedPath ??
+    (activeWorkspaceFile?.path && rootTrees[0]?.path &&
+    activeWorkspaceFile.path.replace(/\\/g, "/").startsWith(`${rootTrees[0].path.replace(/\\/g, "/")}/`)
+      ? `${rootTrees[0].name}/${activeWorkspaceFile.path.replace(/\\/g, "/").slice(rootTrees[0].path.replace(/\\/g, "/").length + 1)}`
+      : null);
+  const activeFileBreadcrumb =
+    activeWorkspaceFile && rootTrees[0] &&
+    activeWorkspaceFile.path.startsWith(rootTrees[0].path)
+      ? `${rootTrees[0].name}${activeWorkspaceFile.path.slice(rootTrees[0].path.length)}`
+      : activeWorkspaceFile?.path;
+
+  const editorContent = (
+    <VirtualTabHost
+      ref={editorPanelRef}
+      openFiles={openFiles}
+      activeFileId={activeFileId}
+      onSelectTab={setActiveFileId}
+      onCloseTab={closeTab}
+      onContentChange={handleContentChange}
+      onSave={handleSaveFile}
+      onReorderTabs={handleReorderTabs}
+      onFormattingError={handleFormattingError}
+      onFileNavigate={handleFileNavigate}
+      onFolderNavigate={handleFolderNavigate}
+      onSymbolNavigate={handleSymbolNavigate}
+      workspaceName={workspaceDisplayName || 'Workspace'}
+      splitDirection={splitDirection}
+      onNewFile={handleNewFile}
+      onCreateUntitledFile={() => handleNewUntitledFile('', 'plaintext')}
+      onOpenFolder={handleOpenFile}
+      onAskAI={openAIAssistant}
+      onCloneRepository={handleOpenCloneModal}
+      onOpenRecentFile={handleOpenRecentFile}
+      onRemoveRecentFile={handleRemoveRecentFile}
+      recentFiles={recentFiles}
+      fileTree={rootTrees}
+      onEditorMount={handleEditorMount}
+      onOpenSettingsJson={handleOpenSettingsJson}
+      onCloseOtherTabs={handleCloseOtherTabs}
+      onCloseTabsToRight={handleCloseTabsToRight}
+      onCloseSavedTabs={handleCloseSavedTabs}
+      onCloseAllTabs={handleCloseAllTabs}
+      onTogglePinTab={handleTogglePinTab}
+      onSplitRight={handleSplitRight}
+      collaborationSession={collaborationSession}
+      onAddFileToChat={handleAddFileToChat}
+      onFindFileReferences={handleFindFileReferences}
+      workspaceRoot={rootTrees.length > 0 ? rootTrees[0].path : undefined}
+      onBreakpointsChange={(filePath: string, lines: number[]) => {
+        console.log('[Breakpoints]', filePath, lines);
+      }}
+    />
+  );
 
   const debugRecentFiles = useCallback(() => {
     console.log('📋 Recent Files List:', recentFiles);
@@ -4278,10 +5108,195 @@ const handleFindFileReferences = useCallback((path: string) => {
     ]
   );
 
+  const readCodeRadarFile = useCallback((activeFile: OpenFile) => {
+    const editor = getEditorInstance();
+    const monaco = getMonacoInstance();
+    const model = editor && typeof editor.getModel === 'function' ? editor.getModel() : null;
+    const content =
+      editor && typeof editor.getValue === 'function'
+        ? editor.getValue()
+        : activeFile.content;
+    const lineCount =
+      model && typeof model.getLineCount === 'function'
+        ? model.getLineCount()
+        : content.split(/\r?\n/).length;
+    const lineHeight =
+      editor && monaco?.editor?.EditorOption && typeof editor.getOption === 'function'
+        ? Number(editor.getOption(monaco.editor.EditorOption.lineHeight)) || 20
+        : 20;
+
+    return {
+      name: activeFile.name,
+      path: activeFile.path,
+      language: activeFile.language,
+      content,
+      lineCount,
+      lineHeight,
+      scrollHeight:
+        editor && typeof editor.getScrollHeight === 'function'
+          ? Number(editor.getScrollHeight()) || lineCount * lineHeight
+          : lineCount * lineHeight,
+      contentHeight:
+        editor && typeof editor.getContentHeight === 'function'
+          ? Number(editor.getContentHeight()) || lineCount * lineHeight
+          : lineCount * lineHeight,
+      scrollTop:
+        0,
+    };
+  }, [getEditorInstance, getMonacoInstance]);
+
+  const handleOpenCodeRadar = useCallback(() => {
+    if (codeRadarFile) return;
+    const activeFile = openFilesRef.current.find((file) => file.id === activeFileId);
+    if (!activeFile || !activeFileInfo) {
+      showToast('Open a code file before starting Code Radar.', 'info');
+      return;
+    }
+    if (isImageFile(activeFile.name) || activeFile.language === 'webview' || activeFile.isWebview) {
+      showToast('Code Radar does not support this file type.', 'info');
+      return;
+    }
+
+    setCodeRadarFile(readCodeRadarFile(activeFile));
+    setCodeRadarScanKey((key) => key + 1);
+  }, [
+    activeFileId,
+    activeFileInfo,
+    codeRadarFile,
+    readCodeRadarFile,
+    showToast,
+  ]);
+
+  const handleRescanCodeRadar = useCallback(() => {
+    const activeFile = openFilesRef.current.find((file) => file.id === activeFileId);
+    if (!activeFile) {
+      setCodeRadarFile(null);
+      return;
+    }
+    setCodeRadarFile(readCodeRadarFile(activeFile));
+    refreshDiagnostics();
+    setCodeRadarScanKey((key) => key + 1);
+  }, [
+    activeFileId,
+    readCodeRadarFile,
+    refreshDiagnostics,
+  ]);
+
+  const handleOpenCodeConnections = useCallback(() => {
+    const activeFile = openFilesRef.current.find((file) => file.id === activeFileId);
+    if (!activeFile || !activeFileInfo) {
+      showToast('Open a source file before starting Code Connections.', 'info');
+      return;
+    }
+    if (isImageFile(activeFile.name) || activeFile.language === 'webview' || activeFile.isWebview) {
+      showToast('Code Connections does not support this file type.', 'info');
+      return;
+    }
+
+    const editor = getEditorInstance();
+    const activeContent =
+      editor && typeof editor.getValue === 'function' ? editor.getValue() : activeFile.content;
+    setCodeConnectionsActiveFile({
+      id: activeFile.id,
+      name: activeFile.name,
+      path: activeFile.path,
+      content: activeContent,
+      language: activeFile.language,
+    });
+    setIsCodeConnectionsOpen(true);
+  }, [activeFileId, activeFileInfo, getEditorInstance, showToast]);
+
+  const handleOpenApiTraffic = useCallback(() => {
+    EditorTabManager.openEditor('apiTraffic');
+  }, []);
+
+
+  const codeConnectionFiles = useMemo<CodeConnectionFile[]>(
+    () =>
+      openFiles.map((file) => ({
+        id: file.id,
+        name: file.name,
+        path: file.path,
+        content:
+          file.id === activeFileId && getEditorInstance()?.getValue
+            ? getEditorInstance().getValue()
+            : file.content,
+        language: file.language,
+      })),
+    [activeFileId, getEditorInstance, openFiles],
+  );
+
+  const handleCodeConnectionNavigate = useCallback(
+    (filePath: string, line: number, column: number) => {
+      const normalizedTarget = normalizeDiagnosticPath(filePath);
+      const alreadyOpen = openFilesRef.current.find(
+        (file) => normalizeDiagnosticPath(file.path) === normalizedTarget,
+      );
+      if (alreadyOpen) {
+        setActiveFileId(alreadyOpen.id);
+      } else {
+        handleOpenFileByPath(filePath);
+      }
+
+      let attempts = 0;
+      const navigate = () => {
+        attempts += 1;
+        const editor = getEditorInstance();
+        const model = editor && typeof editor.getModel === 'function' ? editor.getModel() : null;
+        const isTargetActive =
+          model?.uri &&
+          normalizeDiagnosticPath(model.uri.path || model.uri.toString?.() || '') === normalizedTarget;
+
+        if (isTargetActive && editor) {
+          if (typeof editor.setPosition === 'function') {
+            editor.setPosition({ lineNumber: line, column });
+          }
+          if (typeof editor.revealPositionInCenter === 'function') {
+            editor.revealPositionInCenter({ lineNumber: line, column });
+          }
+          if (typeof editor.focus === 'function') editor.focus();
+          return;
+        }
+        if (attempts < 30) window.setTimeout(navigate, 100);
+      };
+      window.setTimeout(navigate, 100);
+    },
+    [getEditorInstance, handleOpenFileByPath],
+  );
+
+  const codeRadarDiagnostics = useMemo<CodeRadarDiagnostic[]>(() => {
+    if (!codeRadarFile) return [];
+    const target = normalizeDiagnosticPath(codeRadarFile.path);
+    return diagnosticProblems
+      .filter((problem) => normalizeDiagnosticPath(problem.filePath) === target)
+      .map((problem) => ({
+        filePath: problem.filePath,
+        fileName: problem.fileName,
+        line: problem.line,
+        column: problem.column,
+        message: problem.message,
+        severity: problem.severity,
+        source: problem.source,
+      }));
+  }, [codeRadarFile, diagnosticProblems]);
+
   return (
     <div className="h-full w-full flex flex-col bg-background text-primary overflow-hidden">
+      {pendingKeybinding && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 left-1/2 z-[10000] -translate-x-1/2 rounded border border-border bg-card px-3 py-2 text-xs text-primary shadow-lg"
+        >
+          {pendingKeybinding} — waiting for the next key
+        </div>
+      )}
+      {isNormalWorkspaceVisible && (
       <MenuBar
         editorRef={editorPanelRef}
+        isEditorReadOnly={
+          Boolean(activeWorkspaceFile?.isShared && collaborationSession?.role === 'viewer')
+        }
         onNewFile={handleNewFile}
         onNewFolder={handleNewFolder}
         onOpenFile={handleOpenFile}
@@ -4303,11 +5318,26 @@ const handleFindFileReferences = useCallback((path: string) => {
         onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
         onToggleTerminal={toggleTerminal}
         onToggleAI={toggleAI}
+        isSidebarOpen={isSidebarOpen}
+        isTerminalOpen={isTerminalOpen}
+        isAIOpen={!isAICollapsed}
+        onToggleSourceControl={() => {
+          if (isFocusMode) return;
+          setIsSidebarOpen(true);
+          setActiveSidebarTab('source');
+        }}
+        onFocusModeChange={handleFocusModeChange}
+        onCodeRadar={handleOpenCodeRadar}
+        onAIExplain={toggleAI}
+        onCodeConnections={handleOpenCodeConnections}
+        onApiTraffic={handleOpenApiTraffic}
+        isFocusMode={isFocusMode}
+        isFocusTransitioning={isFocusTransitioning}
         onToggleRightSidebar={() => setIsRightSidebarOpen(!isRightSidebarOpen)}
         onRun={handleRun}
         onRunWithoutDebugging={handleRun}
         onStopDebugging={handleTerminateTask}
-        onNewTerminal={() => addTerminal(undefined, workspacePath || undefined)}
+        onNewTerminal={createNewTerminal}
         onSplitTerminal={() => splitTerminal(activeTerminalId || undefined)}
         onNewTerminalWindow={handleNewTerminalWindow}
         onRunTask={handleRunTask}
@@ -4325,6 +5355,7 @@ const handleFindFileReferences = useCallback((path: string) => {
         onOpenFileByPath={handleOpenFileByPath}
         onGoToSymbolInWorkspace={handleGoToSymbol}
         onGoToLineInEditor={handleGoToLine}
+        openEditorPaths={openFiles.filter((file) => !file.diffPayload).map(({ path, name }) => ({ path, name }))}
         onRunCommandByName={handleRunCommand}
         files={getFileList()}
         recentFiles={recentFiles}
@@ -4352,14 +5383,50 @@ const handleFindFileReferences = useCallback((path: string) => {
           }
         }}
       />
+      )}
 
-      <div className="flex-1 flex overflow-hidden min-h-0">
-        <Sidebar
+      {codeRadarFile && (
+        <CodeRadarPanel
+          key={`${codeRadarFile.path}:${codeRadarScanKey}`}
+          file={codeRadarFile}
+          diagnostics={codeRadarDiagnostics}
+          onClose={() => setCodeRadarFile(null)}
+          onRescan={handleRescanCodeRadar}
+          onIssueClick={(diagnostic) =>
+            handleProblemClick(diagnostic.filePath, diagnostic.line, diagnostic.column)
+          }
+        />
+      )}
+      {isCodeConnectionsOpen && codeConnectionsActiveFile && (
+        <CodeConnectionsPanel
+          activeFile={codeConnectionsActiveFile}
+          files={codeConnectionFiles}
+          onClose={() => {
+            setIsCodeConnectionsOpen(false);
+            setCodeConnectionsActiveFile(null);
+          }}
+          onNavigate={handleCodeConnectionNavigate}
+        />
+      )}
+
+      <div
+        className="flex-1 flex overflow-hidden min-h-0 min-w-0"
+        style={{
+          borderBottomLeftRadius: "12px",
+          borderBottomRightRadius: "12px",
+        }}
+      >
+        {focusPhase !== 'title' && <Sidebar
           isOpen={isSidebarOpen}
           onToggle={() => setIsSidebarOpen(!isSidebarOpen)}
+          isCollaborationPaused={isCollaborationPaused}
+          isGitDisabled={isFocusMode}
           onToggleAI={toggleAI}
           isAIOpen={!isAICollapsed}
+          onOpenAndroidEmulator={openAndroidPanel}
+          onOpenPhysicalDeviceMirroring={() => openAndroidPanel('mirror')}
           fileTree={rootTrees.map(toFileItem)}
+          workspaceRootPath={rootTrees.length > 0 ? rootTrees[0].path : workspacePath}
           rootFolderName={workspaceDisplayName}
           selectedFileId={activeFileId ?? undefined}
           onFileSelect={handleFileSelect}
@@ -4387,6 +5454,7 @@ const handleFindFileReferences = useCallback((path: string) => {
           onFindReferences={handleFindReferences}
           hasClipboardItem={clipboardItem !== null}
           onOpenFolder={handleOpenFile}
+          onCloneRepository={handleOpenCloneModal}
           triggerNewFile={newFileTrigger}
           triggerNewFolder={newFolderTrigger}
           expandedFolders={expandedFolders}
@@ -4403,6 +5471,7 @@ const handleFindFileReferences = useCallback((path: string) => {
           }}
           onCollaborationClick={handleCollaborationClick}
           onOpenManageMenu={handleOpenManageMenu}
+          onOpenExtensions={openExtensions}
           onSearchFileSelect={handleOpenFileByPath}
           searchFiles={getFileList()}
           searchFileTree={rootTrees}
@@ -4426,6 +5495,8 @@ const handleFindFileReferences = useCallback((path: string) => {
           activeMonaco={getMonacoInstance()}
           onOpenDiff={handleOpenDiff}
           onOpenFile={handleOpenFileByPath}
+          onOpenSharedFile={handleOpenSharedFile}
+          activeSharedFilePath={sharedRoomActivePath ?? activeFileSharedPath}
           registerSaveRecorder={registerTimelineSaveRecorder}
           unsavedFileIds={dirtyFileIds}
           openTabs={openFiles.map((f) => ({ id: f.id, name: f.name, path: f.path }))}
@@ -4435,9 +5506,8 @@ const handleFindFileReferences = useCallback((path: string) => {
             <HubSidebar 
               activeTab={activeHubTab} 
               onTabChange={setActiveHubTab} 
-            />
-          }
-        />
+            />}
+        />}
 
         <div
           className="flex-1 flex flex-col overflow-hidden min-w-0 min-h-0"
@@ -4447,13 +5517,18 @@ const handleFindFileReferences = useCallback((path: string) => {
             margin: '0 0 4px',
           }}
         >
-          <div className="flex-1 flex overflow-hidden min-h-0">
+          <div
+            className="flex-1 flex overflow-hidden min-h-0"
+            style={{
+              borderBottomLeftRadius: "12px",
+              borderBottomRightRadius: "12px",
+            }}
+          >
             <div 
-              className="flex-1 overflow-hidden relative"
+              className="flex-1 min-w-[280px] overflow-hidden relative"
               style={{
                 backgroundColor: "var(--vsc-editor-background, #1e1e1e)",
-                borderBottomLeftRadius: "12px",
-                borderBottomRightRadius: "12px",
+                borderRadius: "12px",
                 overflow: "hidden",
               }}
             >
@@ -4468,7 +5543,7 @@ const handleFindFileReferences = useCallback((path: string) => {
                 }}
               />
 
-              {isInRoom && mainPanelView === 'editor' && (
+              {collaborationActive && mainPanelView === 'editor' && (
                 <button
                   onClick={showCollaborationPanel}
                   className="absolute top-2 right-4 z-20 px-3 py-1 rounded-md text-[10px] font-medium border border-border hover:border-primary/30 transition-colors"
@@ -4482,86 +5557,190 @@ const handleFindFileReferences = useCallback((path: string) => {
                 </button>
               )}
               
-              <div 
-                className="h-full w-full overflow-hidden"
+              <div
+                className="flex h-full w-full flex-col overflow-hidden"
                 style={{
-                  borderBottomLeftRadius: "1px",
-                  borderBottomRightRadius: "1px",
+                  borderRadius: "12px",
                 }}
               >
-                {shouldShowCollaboration ? (
-                  <CollaborationPage />
-                ) : activeSidebarTab === 'hub' ? (
-                  <CodeSyncHub activeTab={activeHubTab} />
-                ) : (
-                  <VirtualTabHost
-                    ref={editorPanelRef}
-                    openFiles={openFiles}
-                    activeFileId={activeFileId}
-                    onSelectTab={setActiveFileId}
-                    onCloseTab={closeTab}
-                    onContentChange={handleContentChange}
-                    onSave={handleSaveFile}
-                    onReorderTabs={handleReorderTabs}
-                    onFormattingError={handleFormattingError}
-                    onFileNavigate={handleFileNavigate}
-                    onFolderNavigate={handleFolderNavigate}
-                    onSymbolNavigate={handleSymbolNavigate}
-                    workspaceName={workspaceDisplayName || 'Workspace'}
-                    splitDirection={splitDirection}
-                    onNewFile={handleNewFile}
-                    onOpenFolder={handleOpenFile}
-                    onAskAI={openAIAssistant}
-                    onCloneRepository={handleOpenCloneModal}
-                    onOpenRecentFile={handleOpenRecentFile}
-                    onRemoveRecentFile={handleRemoveRecentFile}
-                    recentFiles={recentFiles}
-                    fileTree={rootTrees}
-                    onEditorMount={handleEditorMount}
-                    onOpenSettings={handleOpenSettings}
-                    onOpenSettingsJson={handleOpenSettingsJson}
-                    onOpenProfiles={handleOpenProfiles}
-                    onOpenKeyboardShortcuts={handleOpenKeyboardShortcuts}
-                    onCloseOtherTabs={handleCloseOtherTabs}
-                    onCloseTabsToRight={handleCloseTabsToRight}
-                    onCloseSavedTabs={handleCloseSavedTabs}
-                    onCloseAllTabs={handleCloseAllTabs}
-                    onTogglePinTab={handleTogglePinTab}
-                    onSplitRight={handleSplitRight}
-                    onAddFileToChat={handleAddFileToChat}
-                    onFindFileReferences={handleFindFileReferences}
-                    workspaceRoot={rootTrees.length > 0 ? rootTrees[0].path : undefined}
-                    onBreakpointsChange={(filePath: string, lines: number[]) => {
-                      console.log('[Breakpoints]', filePath, lines);
-                    }}
-                  />
+                {!isFocusMode && collaborationActive && (
+                  <div className="flex h-9 flex-shrink-0 items-center gap-2 border-b border-border bg-card px-3 text-[10px]">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <FileCode2 size={13} className="flex-shrink-0 text-secondary/60" />
+                      <span className="max-w-40 truncate font-medium text-primary" title={workspaceDisplayName || room?.name || 'No project'}>
+                        {workspaceDisplayName || room?.name || 'No project'}
+                      </span>
+                      <span className="text-secondary/30">/</span>
+                      <span className="min-w-0 truncate text-secondary/60" title={activeFileBreadcrumb || 'No file selected'}>
+                        {activeFileBreadcrumb || 'No file selected'}
+                      </span>
+                      <span className="ml-1 hidden flex-shrink-0 items-center gap-1 text-secondary/40 md:flex" title="Local filesystem project">
+                        <Circle size={6} className="fill-current" />
+                        Local files
+                      </span>
+                    </div>
+                    <div className="flex flex-shrink-0 items-center gap-1">
+                      <div className="mr-1 hidden items-center gap-1 sm:flex" title={participants.filter((participant) => participant.status === 'online').map((participant) => participant.username).join(', ') || 'No participants online'}>
+                        {participants.filter((participant) => participant.status === 'online').slice(0, 3).map((participant) => (
+                          <span key={participant.id} className="flex h-5 w-5 items-center justify-center rounded-full border border-border bg-[#252526] text-[8px] text-secondary/80" title={participant.username}>
+                            {participant.username.slice(0, 1).toUpperCase()}
+                          </span>
+                        ))}
+                        <span className="ml-1 flex items-center gap-1 text-secondary/60">
+                          <Users size={12} />
+                          {participants.filter((participant) => participant.status === 'online').length}
+                        </span>
+                      </div>
+                      <span className={`mr-1 flex items-center gap-1 ${connectionStatus === 'Connected' ? 'text-emerald-400/80' : connectionStatus === 'Reconnecting' ? 'text-amber-300/80' : 'text-rose-300/80'}`} title={`${connectionStatus}: local edits remain available when disconnected`}>
+                        <Circle size={6} className="fill-current" />
+                        {connectionStatus}
+                      </span>
+                      <button
+                        onClick={() => void handleOpenFile()}
+                        className="flex items-center gap-1 rounded px-2 py-1 text-secondary/70 hover:bg-btn-hover hover:text-primary"
+                        title="Open a local project folder"
+                      >
+                        <FolderOpen size={12} />
+                        <span className="hidden lg:inline">Open Project</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          setIsSidebarOpen(true);
+                          setActiveSidebarTab('explorer');
+                          showToast('Choose a file from Explorer to open it', 'info');
+                        }}
+                        className="flex items-center gap-1 rounded px-2 py-1 text-secondary/70 hover:bg-btn-hover hover:text-primary"
+                        title="Browse project files in Explorer"
+                      >
+                        <FileCode2 size={12} />
+                        <span className="hidden lg:inline">Open File</span>
+                      </button>
+                      <button
+                        onClick={() => activeFileId && void handleSaveFile(activeFileId)}
+                        disabled={
+                          !activeWorkspaceFile?.isDirty ||
+                          (activeWorkspaceFile.isShared && collaborationSession?.role === 'viewer')
+                        }
+                        className="flex items-center gap-1 rounded px-2 py-1 text-secondary/70 hover:bg-btn-hover hover:text-primary disabled:cursor-default disabled:opacity-40"
+                        title={activeWorkspaceFile?.isDirty ? 'Save active file' : 'No unsaved changes'}
+                      >
+                        <Save size={12} />
+                        <span className="hidden lg:inline">{activeWorkspaceFile?.isDirty ? 'Unsaved' : 'Saved'}</span>
+                      </button>
+                      <button
+                        onClick={() => void handleRun()}
+                        disabled={!activeWorkspaceFile}
+                        className="flex items-center gap-1 rounded border border-border px-2 py-1 text-secondary/70 hover:bg-btn-hover hover:text-primary disabled:cursor-default disabled:opacity-40"
+                        title={activeWorkspaceFile ? 'Run the active file using the local IDE runner' : 'Open a runnable file first'}
+                      >
+                        <Play size={11} />
+                        <span className="hidden lg:inline">Run</span>
+                      </button>
+                    </div>
+                  </div>
                 )}
+                <div className="relative flex-1 min-h-0 overflow-hidden">
+                  <LoadingIndicator
+                    message={workspaceScanCount > 0
+                      ? 'Opening project and scanning folders...'
+                      : fileReadCount > 0
+                        ? 'Loading file...'
+                        : isRestoringSession
+                          ? 'Restoring project session...'
+                          : ''}
+                    status={workspaceScanCount > 0 || fileReadCount > 0 || isRestoringSession ? 'loading' : 'idle'}
+                    className="absolute left-2 right-2 top-2 z-30 rounded border border-[var(--vsc-panel-border,#454545)] bg-[var(--vsc-panel-background,#1e1e1e)]/95 shadow-lg"
+                  />
+                  {collaborationActive && error && (
+                    <div className="absolute left-2 right-2 top-2 z-30 flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-[#252526] px-3 py-2 text-[10px] text-amber-200">
+                      <span className="truncate">{error}</span>
+                      <button onClick={() => void refreshRoom()} className="flex-shrink-0 underline hover:text-white">
+                        Retry
+                      </button>
+                    </div>
+                  )}
+                  {collaborationActive ? (
+                    rootTrees.length > 0 ? (
+                      editorContent
+                    ) : (
+                      <div className="flex h-full flex-col items-center justify-center px-6 text-center">
+                        <FileCode2 size={28} className="mb-4 text-secondary/40" />
+                        <h2 className="text-sm font-medium text-primary">Start Collaborating</h2>
+                        <p className="mt-2 max-w-md text-xs leading-5 text-secondary/60">
+                          Open a project folder to start editing with C2X. Project folders are currently local to this device; no shared-project storage is configured for this room.
+                        </p>
+                        <div className="mt-5 flex flex-wrap justify-center gap-2">
+                          <button
+                            onClick={() => void handleOpenFile()}
+                            className="flex items-center gap-1.5 rounded border border-border bg-card px-3 py-2 text-xs text-primary hover:bg-btn-hover"
+                          >
+                            <FolderOpen size={13} />
+                            Open Project
+                          </button>
+                          <button
+                            onClick={() => void handleOpenWorkspaceFromFile()}
+                            className="flex items-center gap-1.5 rounded border border-border px-3 py-2 text-xs text-secondary hover:bg-btn-hover hover:text-primary"
+                            title="Open a C2X workspace file and load its local folders"
+                          >
+                            <FileCode2 size={13} />
+                            Open Workspace File
+                          </button>
+                        </div>
+                        <p className="mt-4 max-w-md text-[10px] leading-4 text-secondary/40">
+                          To let other members access the same files, use a shared Git repository or wait until room-backed project storage is configured.
+                        </p>
+                      </div>
+                    )
+                  ) : shouldShowCollaboration ? (
+                    <CollaborationPage />
+                  ) : activeSidebarTab === 'hub' ? (
+                    <CodeSyncHub activeTab={activeHubTab} />
+                  ) : (
+                    editorContent
+                  )}
+                </div>
               </div>
             </div>
 
-            {isInRoom && (
+            {collaborationActive && (
               <CollaborationSidebar
                 isOpen={isRightSidebarOpen}
-                onToggle={() => setIsRightSidebarOpen(!isRightSidebarOpen)}
                 onClose={handleCloseCollaboration}
+                onRestore={() => {
+                  setMainPanelView('collaboration');
+                  setIsRightSidebarOpen(true);
+                }}
+              />
+            )}
+            {focusPhase !== 'title' && !isFocusMode && hasOpenedAndroidPanel && (
+              <AndroidEmulatorPanel
+                isOpen={isAndroidPanelOpen}
+                initialTab={androidPanelInitialTab}
+                workspacePath={workspacePath}
+                activeFilePath={openFiles.find((file) => file.id === activeFileId)?.path || null}
+                width={androidPanelWidth}
+                onClose={() => setIsAndroidPanelOpen(false)}
+                onResizeStart={handleAndroidPanelResizeStart}
               />
             )}
           </div>
 
-          {isTerminalOpen && (
-            <div className="flex-shrink-0 overflow-visible" style={{ maxHeight: "70vh" }}>
-              <BottomPanel
-                onClose={() => setIsTerminalOpen(false)}
-                problems={diagnosticProblems}
-                onProblemClick={handleProblemClick}
-                activeTab={activeBottomPanel}
-                onTabChange={setActiveBottomPanel}
-              />
-            </div>
-          )}
+          {((!isFocusMode && focusPhase !== 'title') || isFocusTerminalOpen) && <div
+            className="min-w-0 flex-shrink-0 overflow-hidden"
+            style={{ display: isTerminalOpen ? 'block' : 'none', maxHeight: '70vh' }}
+          >
+            <BottomPanel
+              isOpen={isTerminalOpen}
+              onClose={() => setIsTerminalOpen(false)}
+              problems={diagnosticProblems}
+              onProblemClick={handleProblemClick}
+              activeTab={activeBottomPanel}
+              onTabChange={setActiveBottomPanel}
+            />
+          </div>}
         </div>
 
-        <AISidebar
+        {!isFocusMode && focusPhase !== 'title' && <AISidebar
           isOpen={!isAICollapsed}
           onToggle={toggleAIFromHeader}
           isGuest={isGuest}
@@ -4572,7 +5751,7 @@ const handleFindFileReferences = useCallback((path: string) => {
             selectedCode: '',
             fullContent: openFiles.find((f) => f.id === activeFileId)?.content ?? '',
           }}
-        />
+        />}
 
         <GuestModal
           isOpen={guestModalOpen}
@@ -4581,7 +5760,15 @@ const handleFindFileReferences = useCallback((path: string) => {
         />
       </div>
 
-      <StatusBar
+      {!isFocusMode && focusPhase !== 'title' && <StatusBar
+        branchName={gitStatus?.isRepository ? gitStatus.branch : undefined}
+        incomingCount={gitStatus?.incoming || 0}
+        outgoingCount={gitStatus?.outgoing || 0}
+        changesCount={gitStatus?.changesCount || 0}
+        onBranchClick={() => {
+          setIsSidebarOpen(true);
+          setActiveSidebarTab('source');
+        }}
         errors={diagnosticErrorCount}
         warnings={diagnosticWarningCount}
         position={editorStatus.position}
@@ -4600,7 +5787,6 @@ const handleFindFileReferences = useCallback((path: string) => {
         onColumnSelectionClick={handleColumnSelectionClick}
         isPrettierEnabled={isPrettierEnabled}
         onPrettierClick={handlePrettierClick}
-        notificationCount={notificationCount}
         onNotificationsClick={handleNotificationsClick}
         onPositionClick={handlePositionClick}
         onLanguageClick={handleLanguageClick}
@@ -4612,7 +5798,81 @@ const handleFindFileReferences = useCallback((path: string) => {
         onEolChange={handleEolChange}
         onEncodingChange={handleEncodingChange}
         goLiveText="Go Live"
-      />
+      />}
+
+      {isFocusMode && (
+        <button
+          ref={focusExitButtonRef}
+          type="button"
+          onClick={() => handleFocusModeChange(false)}
+          className="fixed right-4 top-11 z-[70] flex h-7 items-center gap-1.5 rounded border border-border bg-card/95 px-2.5 text-[10px] text-secondary transition-colors hover:bg-btn-hover hover:text-primary"
+          title="Exit Focus Mode (Escape)"
+          aria-label="Exit Focus Mode"
+        >
+          <Minimize2 size={12} />
+          Exit Focus
+        </button>
+      )}
+
+      {isFocusMode && isInRoom && (
+        <div className="fixed right-4 top-[4.75rem] z-[70] rounded border border-border bg-card/90 px-2 py-1 text-[10px] text-secondary">
+          Collaboration paused
+        </div>
+      )}
+
+      {focusPhase === 'expanding' && (
+        <div
+          className="c2x-focus-reveal"
+          style={
+            {
+              '--focus-origin-x': `${focusEntryOrigin.x}px`,
+              '--focus-origin-y': `${focusEntryOrigin.y}px`,
+            } as React.CSSProperties
+          }
+          onAnimationEnd={(event) => {
+            if (event.animationName === 'c2x-focus-expand') {
+              setFocusPhase('title');
+            }
+          }}
+          aria-hidden="true"
+        />
+      )}
+
+      {isFocusEntryTransition && (
+        <div
+          className="c2x-focus-title"
+          aria-live="polite"
+        >
+          <div
+            className={`c2x-focus-title-content ${
+              focusPhase === 'title-fade-out' ? 'c2x-focus-title-content-fade-out' : ''
+            }`}
+            onAnimationEnd={(event) => {
+              if (event.animationName === 'c2x-focus-title-hold') {
+                setFocusPhase('title-fade-out');
+              } else if (event.animationName === 'c2x-focus-title-fade-out') {
+                setFocusPhase('workspace');
+              }
+            }}
+          >
+            <div className="text-sm font-semibold tracking-[0.28em] text-primary">FOCUS MODE</div>
+            <div className="mt-2 text-xs text-secondary">Distractions off. Let's build.</div>
+          </div>
+        </div>
+      )}
+
+      {focusPhase === 'exiting' && (
+        <div
+          className="c2x-focus-reveal c2x-focus-reveal-exit"
+          style={
+            {
+              '--focus-origin-x': `${focusTransitionOrigin.x}px`,
+              '--focus-origin-y': `${focusTransitionOrigin.y}px`,
+            } as React.CSSProperties
+          }
+          aria-hidden="true"
+        />
+      )}
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
@@ -4637,8 +5897,6 @@ const handleFindFileReferences = useCallback((path: string) => {
         />
       )}
 
-      <EditorRequestToast />
-
       <NewFileTypeModal
         isOpen={showNewFileModal}
         onClose={() => setShowNewFileModal(false)}
@@ -4649,6 +5907,7 @@ const handleFindFileReferences = useCallback((path: string) => {
         isOpen={showCloneModal}
         onClose={() => setShowCloneModal(false)}
         onClone={handleCloneRepository}
+        initialRepoUrl={initialCloneUrl}
         isCloning={isCloning}
         cloneError={cloneError}
         cloneProgress={cloneProgress}

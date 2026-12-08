@@ -22,6 +22,7 @@ export const MESSAGE_TYPES = {
   CHAT: 'chat',
   SYSTEM: 'system',
   ANNOUNCEMENT: 'announcement',
+  ATTACHMENT: 'attachment',
 };
 
 export const TASK_STATUS = {

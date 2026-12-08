@@ -21,6 +21,13 @@ api.interceptors.request.use(
         const token = await electronAPI.getStore("authToken");
         if (token) {
           config.headers.Authorization = `Bearer ${token}`;
+        } else if (
+          /\/collaboration\/rooms\/[^/]+\/(?:shared-files|attachments)(?:\/|$)/.test(config.url || "")
+        ) {
+          const guestId = await electronAPI.getStore("guestId");
+          if (typeof guestId === "string" && guestId.startsWith("guest_")) {
+            config.headers["X-Guest-Id"] = guestId;
+          }
         }
       }
     } catch (error) {
@@ -58,6 +65,7 @@ api.interceptors.response.use(
         if (electronAPI) {
           await electronAPI.deleteStore("authToken");
           await electronAPI.deleteStore("user");
+          await electronAPI.deleteStore("guestId");
           await electronAPI.deleteStore("guestMode");
         }
         if (window.location.hash !== "#/login") {

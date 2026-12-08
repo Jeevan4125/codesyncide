@@ -3,8 +3,8 @@ import { useCallback, useEffect, useState } from "react";
 /**
  * useCommandPalette
  * -------------------
- * Owns the open/closed state of the Command Palette and registers the
- * global Ctrl+Shift+P (Cmd+Shift+P on macOS) keyboard shortcut to toggle it.
+ * Owns the open/closed state of the Command Palette. Keyboard shortcuts are
+ * handled by the shared keyboard shortcut manager.
  *
  * Any component can call this hook to get `{ isOpen, open, close, toggle }`.
  * IDEWorkspace mounts a single <CommandPalette /> driven by one instance of
@@ -21,21 +21,12 @@ export function useCommandPalette() {
 
   useEffect(() => {
     const openFromCommand = () => setIsOpen(true);
+    const toggleFromCommand = () => setIsOpen((prev) => !prev);
     window.addEventListener('openCommandPalette', openFromCommand);
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const isCtrlOrCmd = e.ctrlKey || e.metaKey;
-      if (isCtrlOrCmd && e.shiftKey && (e.key === "P" || e.key === "p")) {
-        e.preventDefault();
-        e.stopPropagation();
-        setIsOpen((prev) => !prev);
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener('toggleCommandPalette', toggleFromCommand);
     return () => {
       window.removeEventListener('openCommandPalette', openFromCommand);
-      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener('toggleCommandPalette', toggleFromCommand);
     };
   }, []);
 

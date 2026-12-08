@@ -83,7 +83,7 @@ export const ViewMenuItems = ({
     { label: 'Terminal', shortcut: 'Ctrl+`', action: onToggleTerminal },
     { label: '---' },
     { label: 'Toggle Sidebar', shortcut: 'Ctrl+B', action: onToggleSidebar },
-    { label: 'Toggle Right Sidebar', shortcut: 'Ctrl+Shift+B', action: onToggleRightSidebar },
+    { label: 'Toggle Right Sidebar', shortcut: 'Ctrl+Alt+B', action: onToggleRightSidebar },
     { label: 'Toggle AI Assistant', shortcut: 'Ctrl+Shift+A', action: onToggleAI },
     { label: '---' },
     { label: 'Toggle Full Screen', shortcut: 'F11', action: onToggleFullScreen },

@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from "react";
-import { X, AlertCircle } from "lucide-react";
+import React, { useState, useEffect, useRef } from "react";
+import { X } from "lucide-react";
 import { ResolvedShortcut } from "../services/ShortcutRegistry";
-import { formatKeybinding } from "../services/ShortcutResolver";
+import { formatKeybinding, normalizeKeyEvent } from "../services/ShortcutResolver";
+
+const CHORD_STEP_TIMEOUT_MS = 1000;
 
 interface ShortcutRecorderModalProps {
   target: ResolvedShortcut;
@@ -14,9 +16,10 @@ const ShortcutRecorderModal: React.FC<ShortcutRecorderModalProps> = ({
   onCancel,
   onSave,
 }) => {
-  const [recording, setRecording] = useState(false);
   const [chord, setChord] = useState<string>("");
-  const [error, setError] = useState<string | null>(null);
+  const chordStepsRef = useRef<string[]>([]);
+  const waitingForChordStepRef = useRef(false);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -28,35 +31,38 @@ const ShortcutRecorderModal: React.FC<ShortcutRecorderModalProps> = ({
         return;
       }
 
-      if (!recording) {
-        setRecording(true);
-        setChord("");
-        return;
+      if (["control", "shift", "alt", "meta"].includes(e.key.toLowerCase())) return;
+
+      const step = normalizeKeyEvent(e);
+      if (!step) return;
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+
+      if (waitingForChordStepRef.current) {
+        chordStepsRef.current.push(step);
+        waitingForChordStepRef.current = false;
+        timeoutRef.current = null;
+      } else {
+        chordStepsRef.current = [step];
+        waitingForChordStepRef.current = true;
+        timeoutRef.current = setTimeout(() => {
+          waitingForChordStepRef.current = false;
+          timeoutRef.current = null;
+        }, CHORD_STEP_TIMEOUT_MS);
       }
 
-      const parts: string[] = [];
-      if (e.ctrlKey || e.metaKey) parts.push("ctrl");
-      if (e.shiftKey) parts.push("shift");
-      if (e.altKey) parts.push("alt");
-
-      const key = e.key.toLowerCase();
-      if (!["control", "shift", "alt", "meta"].includes(key)) {
-        parts.push(key);
-        const newChord = parts.join("+");
-        setChord(newChord);
-
-        // Check for conflicts
-        // (Conflict checking would be handled by the parent component)
-        onSave(newChord);
-      }
+      setChord(chordStepsRef.current.join(" "));
     };
 
     window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [recording, onCancel, onSave]);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    };
+  }, [onCancel]);
 
   return (
     <div
+      data-keybinding-recorder="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
       onClick={onCancel}
     >
@@ -92,7 +98,7 @@ const ShortcutRecorderModal: React.FC<ShortcutRecorderModalProps> = ({
             {target.command}
           </p>
           <p className="text-[12px] mb-4" style={{ color: "var(--vsc-description-foreground)" }}>
-            Press the desired key combination, or press <kbd className="px-1.5 py-0.5 rounded border text-[11px] font-mono" style={{ backgroundColor: "var(--vsc-input-background)", borderColor: "var(--vsc-input-border)", color: "var(--vsc-foreground)" }}>Escape</kbd> to cancel.
+            Press the desired key combination. Press a second chord within one second to record a sequence; press <kbd className="px-1.5 py-0.5 rounded border text-[11px] font-mono" style={{ backgroundColor: "var(--vsc-input-background)", borderColor: "var(--vsc-input-border)", color: "var(--vsc-foreground)" }}>Escape</kbd> to cancel.
           </p>
 
           <div
@@ -103,37 +109,25 @@ const ShortcutRecorderModal: React.FC<ShortcutRecorderModalProps> = ({
             }}
           >
             {chord ? (
-              <div className="flex items-center gap-1 flex-wrap">
-                {chord.split("+").map((key, i) => (
-                  <kbd
-                    key={i}
-                    className="px-2 py-1 rounded border text-[13px] font-mono shadow-sm"
-                    style={{
-                      backgroundColor: "var(--vsc-input-background)",
-                      borderColor: "var(--vsc-input-border)",
-                      color: "var(--vsc-foreground)",
-                    }}
-                  >
-                    {key}
-                  </kbd>
-                ))}
-              </div>
+              <kbd
+                className="px-2 py-1 rounded border text-[13px] font-mono shadow-sm"
+                style={{
+                  backgroundColor: "var(--vsc-input-background)",
+                  borderColor: "var(--vsc-input-border)",
+                  color: "var(--vsc-foreground)",
+                }}
+              >
+                {formatKeybinding(chord)}
+              </kbd>
             ) : (
               <span
                 className="text-[13px]"
                 style={{ color: "var(--vsc-description-foreground)" }}
               >
-                {recording ? "Press keys..." : "Press any key to start recording"}
+                Press keys...
               </span>
             )}
           </div>
-
-          {error && (
-            <div className="flex items-center gap-2 text-[12px] mb-3" style={{ color: "var(--vsc-error-foreground)" }}>
-              <AlertCircle size={14} />
-              <span>{error}</span>
-            </div>
-          )}
 
           <div className="flex justify-end gap-2">
             <button

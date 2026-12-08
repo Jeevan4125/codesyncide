@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import type { FormEvent } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { Mail, ArrowRight, AlertCircle, CheckCircle } from "lucide-react";
 import { useAuth } from "./AuthContext";
@@ -11,7 +12,7 @@ const ForgotPassword: React.FC = () => {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError("");
 

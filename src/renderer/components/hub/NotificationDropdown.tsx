@@ -1,24 +1,38 @@
 // src/renderer/components/hub/NotificationDropdown.tsx
 
 import React, { useCallback, useEffect, useRef, useState, useMemo } from 'react';
+import { AlertTriangle, Bell, Check, Info, X, XCircle } from 'lucide-react';
 import { useNotificationStore } from '../../store/notificationStore';
 import { CodeSyncNotification, NotificationType } from '../../types/notification';
+import { getNotificationRecipientKey } from '../../types/notification';
+import { useAuth } from '../AuthContext';
 
 interface NotificationDropdownProps {
   onClose: () => void;
+  isClosing?: boolean;
 }
 
 type FilterType = 'all' | NotificationType;
 
 const PAGE_SIZE = 10;
 
-const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ onClose }) => {
+const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
+  onClose,
+  isClosing = false,
+}) => {
+  const { user, guestId } = useAuth();
+  const recipientKey = getNotificationRecipientKey(
+    user && 'id' in user ? user : null,
+    guestId,
+  );
   const notifications = useNotificationStore((s) => s.notifications);
   const markAsRead = useNotificationStore((s) => s.markAsRead);
   const markAllAsRead = useNotificationStore((s) => s.markAllAsRead);
   const removeNotification = useNotificationStore((s) => s.removeNotification);
-  const getUnreadCount = useNotificationStore((s) => s.getUnreadCount);
-  const unreadCount = getUnreadCount();
+  const clearNotifications = useNotificationStore((s) => s.clearNotifications);
+  const unreadCount = useNotificationStore((s) =>
+    s.getUnreadCount(recipientKey),
+  );
 
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FilterType>('all');
@@ -36,13 +50,13 @@ const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ onClose }) 
   const getIcon = (type: CodeSyncNotification['type']) => {
     switch (type) {
       case 'error':
-        return '🔴';
+        return <XCircle size={14} className="text-white" />;
       case 'warning':
-        return '⚠️';
+        return <AlertTriangle size={14} className="text-white" />;
       case 'success':
-        return '✅';
+        return <Check size={14} strokeWidth={3} className="text-white" />;
       default:
-        return 'ℹ️';
+        return <Info size={14} className="text-white" />;
     }
   };
 
@@ -58,8 +72,17 @@ const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ onClose }) 
     return `${days}d ago`;
   };
 
+  const accountNotifications = notifications
+      .filter(
+        (notification) =>
+          !notification.recipientKey ||
+          notification.recipientKey === recipientKey,
+      );
+
   const filteredNotifications = useMemo(() => {
-    let list = notifications;
+    let list = [...accountNotifications].sort(
+      (a, b) => b.timestamp - a.timestamp,
+    );
     if (filter !== 'all') {
       list = list.filter((n) => n.type === filter);
     }
@@ -73,7 +96,7 @@ const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ onClose }) 
       );
     }
     return list;
-  }, [notifications, filter, query]);
+  }, [accountNotifications, filter, query]);
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
@@ -96,6 +119,25 @@ const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ onClose }) 
             detail: { target: payload.target },
           });
           window.dispatchEvent(event);
+        } else if (notification.action.type === 'COLLABORATION_CHAT') {
+          const payload = notification.action.payload;
+          if (
+            typeof payload === 'object' &&
+            payload !== null &&
+            'roomId' in payload &&
+            typeof payload.roomId === 'string' &&
+            'messageId' in payload &&
+            typeof payload.messageId === 'string'
+          ) {
+            window.dispatchEvent(
+              new CustomEvent('codesync-open-collaboration-chat', {
+                detail: {
+                  roomId: payload.roomId,
+                  messageId: payload.messageId,
+                },
+              }),
+            );
+          }
         }
       }
 
@@ -113,8 +155,8 @@ const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ onClose }) 
   );
 
   const handleMarkAllRead = useCallback(() => {
-    markAllAsRead();
-  }, [markAllAsRead]);
+    markAllAsRead(recipientKey);
+  }, [markAllAsRead, recipientKey]);
 
   // Keyboard nav: Escape closes, ArrowUp/Down move, Enter activates
   useEffect(() => {
@@ -159,27 +201,41 @@ const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ onClose }) 
   return (
     <div
       ref={dropdownRef}
-      className="w-[380px] max-h-[480px] overflow-hidden rounded-lg shadow-2xl flex flex-col"
+      className={`flex max-h-[min(480px,calc(100vh-40px))] w-[min(380px,calc(100vw-24px))] flex-col overflow-hidden rounded-[10px] ${
+        isClosing ? 'animate-slideDown' : 'animate-slideUp'
+      }`}
       style={{
-        backgroundColor: 'var(--vsc-sideBar-background)',
-        border: '1px solid var(--vsc-side-bar-border)',
-        boxShadow: '0 8px 32px rgba(0, 0, 0, 0.4)',
+        backgroundColor: '#0d1117',
+        border: '1px solid #29313a',
+        boxShadow: '0 12px 36px rgba(0, 0, 0, 0.48)',
       }}
     >
       {/* Header */}
       <div
-        className="flex items-center justify-between px-4 py-2"
-        style={{ borderBottom: '1px solid var(--vsc-side-bar-border)' }}
+        className="flex min-h-[40px] items-center justify-between border-b border-[#252c34] px-4 py-2"
       >
-        <span className="text-xs font-semibold text-primary">🔔 Notifications</span>
-        {unreadCount > 0 && (
-          <button
-            onClick={handleMarkAllRead}
-            className="text-[10px] text-secondary/60 hover:text-primary transition-colors"
-          >
-            Mark all read
-          </button>
-        )}
+        <span className="flex items-center gap-1.5 text-xs font-semibold text-[#d9e0e8]">
+          <Bell size={13} className="fill-amber-400 text-amber-400" />
+          Notifications
+        </span>
+        <div className="flex items-center gap-3">
+          {unreadCount > 0 && (
+            <button
+              onClick={handleMarkAllRead}
+              className="text-[10px] text-[#9ba5b1] transition-colors hover:text-white"
+            >
+              Mark all read
+            </button>
+          )}
+          {accountNotifications.length > 0 && (
+            <button
+              onClick={() => clearNotifications(recipientKey)}
+              className="text-[10px] text-[#aeb7c2] transition-colors hover:text-red-300"
+            >
+              Clear all
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Search */}
@@ -190,21 +246,21 @@ const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ onClose }) 
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search notifications..."
-          className="w-full px-2.5 py-1.5 rounded text-[11px] text-primary bg-btn-hover/10 border border-transparent focus:border-blue-400/40 outline-none placeholder:text-secondary/60"
+          className="h-[31px] w-full rounded-[5px] border border-[#d6dbe2] bg-white px-2.5 text-[11px] text-[#252a31] outline-none placeholder:text-[#8993a0] focus:border-blue-400 focus:ring-2 focus:ring-blue-400/20"
         />
       </div>
 
       {/* Filter chips */}
-      <div className="flex gap-1 px-3 pb-2 flex-wrap">
+      <div className="flex gap-1 px-3 pb-2">
         {filters.map((f) => (
           <button
             key={f.id}
             onClick={() => setFilter(f.id)}
             className={`
-              px-2 py-0.5 rounded text-[9px] font-medium transition-all duration-150
+              rounded px-2 py-0.5 text-[9px] font-medium transition-all duration-150
               ${filter === f.id
-                ? 'bg-[var(--vsc-menu-selection-background)] text-[var(--vsc-menu-selection-foreground)]'
-                : 'text-secondary/60 hover:text-primary hover:bg-btn-hover/30'
+                ? 'bg-[#252c34] text-[#e2e8f0]'
+                : 'text-[#9ba5b1] hover:bg-white/5 hover:text-white'
               }
             `}
           >
@@ -226,48 +282,75 @@ const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ onClose }) 
                 key={notification.id}
                 onMouseEnter={() => setActiveIndex(i)}
                 className={`
-                  group relative w-full border-b border-[var(--vsc-side-bar-border)]/50
-                  transition-colors duration-150 hover:bg-btn-hover/20
-                  ${!notification.read ? 'bg-btn-hover/10' : ''}
-                  ${activeIndex === i ? 'bg-btn-hover/25' : ''}
+                  group relative w-full border-b border-[#454b52]
+                  transition-colors duration-150 hover:bg-white/[0.04]
+                  ${!notification.read ? 'bg-white/[0.015]' : ''}
+                  ${activeIndex === i ? 'bg-white/[0.045]' : ''}
                 `}
               >
                 <button
                   ref={(el) => (itemRefs.current[i] = el)}
                   onClick={() => handleNotificationClick(notification)}
-                  className="w-full text-left pl-4 pr-8 py-2.5"
+                  className="w-full py-3 pl-4 pr-8 text-left"
                 >
                   <div className="flex items-start gap-2">
-                    <span className="text-sm flex-shrink-0 mt-0.5">
-                      {getIcon(notification.type)}
-                    </span>
+                    {notification.collaborationChat ? (
+                      notification.collaborationChat.senderAvatarUrl ? (
+                        <img
+                          src={notification.collaborationChat.senderAvatarUrl}
+                          alt=""
+                          className="mt-0.5 h-5 w-5 flex-shrink-0 rounded-full object-cover"
+                        />
+                      ) : (
+                        <span className="mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-blue-500/15 text-[8px] font-semibold text-blue-300">
+                          {notification.title.slice(0, 2).toUpperCase()}
+                        </span>
+                      )
+                    ) : (
+                      <span className={`mt-0.5 flex h-[14px] w-[14px] flex-shrink-0 items-center justify-center rounded-[3px] ${
+                        notification.type === 'success'
+                          ? 'bg-emerald-500'
+                          : notification.type === 'error'
+                            ? 'bg-red-500'
+                            : notification.type === 'warning'
+                              ? 'bg-amber-500'
+                              : 'bg-sky-500'
+                      }`}>
+                        {getIcon(notification.type)}
+                      </span>
+                    )}
                     <div className="flex-1 min-w-0">
                       <div className="flex items-start justify-between gap-2">
-                        <span className="text-xs font-medium text-primary truncate">
+                        <span className="truncate text-[12px] font-semibold leading-4 text-[#e0e6ed]">
                           {notification.title}
                         </span>
-                        <span className="text-[9px] text-secondary/60 flex-shrink-0">
+                        <span className="flex-shrink-0 text-[9px] leading-4 text-[#aeb7c2]">
                           {getTimeAgo(notification.timestamp)}
                         </span>
                       </div>
-                      <div className="text-[10px] text-secondary/80 truncate mt-0.5">
+                      <div className="mt-0.5 truncate text-[10px] leading-4 text-[#c0c7d0]">
                         {notification.message}
                       </div>
-                      <div className="flex items-center gap-2 mt-1">
-                        {notification.source && (
-                          <span className="text-[9px] text-secondary/60">
+                      <div className="mt-1 flex items-center gap-2">
+                        {notification.collaborationChat && (
+                          <span className="truncate text-[9px] text-blue-300">
+                            {notification.collaborationChat.roomName}
+                          </span>
+                        )}
+                        {notification.source && !notification.collaborationChat && (
+                          <span className="text-[9px] text-[#aeb7c2]">
                             {notification.source}
                           </span>
                         )}
                         {notification.action && (
-                          <span className="text-[9px] text-blue-400 hover:text-blue-300 inline-block">
+                          <span className="inline-block text-[9px] text-blue-300">
                             {notification.action.label}
                           </span>
                         )}
                       </div>
                     </div>
                     {!notification.read && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-blue-400 flex-shrink-0 mt-1.5" />
+                      <span className="mt-1.5 h-1.5 w-1.5 flex-shrink-0 rounded-full bg-sky-400" />
                     )}
                   </div>
                 </button>
@@ -276,11 +359,11 @@ const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ onClose }) 
                   onClick={(e) => handleDismiss(e, notification.id)}
                   title="Dismiss"
                   aria-label="Dismiss notification"
-                  className="absolute top-2 right-2 w-5 h-5 flex items-center justify-center rounded
-                             text-secondary/70 hover:text-red-400 hover:bg-btn-hover/40
+                  className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded
+                             text-[#aeb7c2] hover:bg-white/10 hover:text-white
                              opacity-0 group-hover:opacity-100 transition-opacity duration-150"
                 >
-                  ✕
+                  <X size={14} />
                 </button>
               </div>
             ))}
@@ -288,7 +371,7 @@ const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ onClose }) 
             {hasMore && (
               <button
                 onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
-                className="w-full text-center py-2 text-[10px] text-secondary/50 hover:text-primary transition-colors"
+                className="w-full py-2 text-center text-[10px] text-[#aeb7c2] transition-colors hover:text-white"
               >
                 Load more ({filteredNotifications.length - visibleNotifications.length} remaining)
               </button>
@@ -299,15 +382,14 @@ const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ onClose }) 
 
       {/* Footer */}
       <div
-        className="flex items-center justify-between px-4 py-1.5"
-        style={{ borderTop: '1px solid var(--vsc-side-bar-border)' }}
+        className="flex min-h-[27px] items-center justify-between border-t border-[#252c34] px-4 py-1.5"
       >
-        <span className="text-[9px] text-secondary/40">
-          {notifications.length} total
+        <span className="text-[9px] text-[#aeb7c2]">
+          {accountNotifications.length} total
         </span>
         <button
           onClick={onClose}
-          className="text-[9px] text-secondary/40 hover:text-primary transition-colors"
+          className="text-[9px] text-[#aeb7c2] transition-colors hover:text-white"
         >
           Close
         </button>

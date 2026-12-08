@@ -11,6 +11,7 @@ import TextSetting from "./TextSetting";
 interface SettingItemProps {
   definition: SettingDefinition;
   highlightQuery?: string;
+  scope?: "user" | "workspace";
 }
 
 function highlight(text: string, query?: string) {
@@ -37,16 +38,17 @@ function highlight(text: string, query?: string) {
 const SettingItem: React.FC<SettingItemProps> = ({
   definition,
   highlightQuery,
+  scope = "user",
 }) => {
-  const value = useSettingValue(definition.id) as SettingValue;
-  const modified = SettingsStore.isModified(definition.id);
+  const value = useSettingValue(definition.id, scope) as SettingValue;
+  const modified = SettingsStore.isModified(definition.id, scope);
 
   const handleChange = (next: SettingValue) => {
-    SettingsStore.set(definition.id, next, "user");
+    SettingsStore.set(definition.id, next, scope);
   };
 
   const handleReset = () => {
-    SettingsStore.reset(definition.id);
+    SettingsStore.reset(definition.id, scope);
   };
 
   return (
@@ -115,11 +117,29 @@ const SettingItem: React.FC<SettingItemProps> = ({
         )}
 
         {definition.type === "enum" && (
-          <DropdownSetting
-            value={String(value)}
-            options={definition.options ?? []}
-            onChange={(v) => handleChange(v)}
-          />
+          <div className="flex items-center gap-2">
+            <DropdownSetting
+              value={String(value)}
+              options={definition.options ?? []}
+              onChange={(v) => handleChange(v)}
+            />
+            {definition.id === "notifications.soundTone" && (
+              <button
+                type="button"
+                onClick={() =>
+                  window.dispatchEvent(new Event("previewNotificationSound"))
+                }
+                className="px-2.5 py-1.5 border rounded-[2px] text-[12px] transition-colors"
+                style={{
+                  backgroundColor: "var(--vsc-button-secondary-background)",
+                  borderColor: "var(--vsc-button-border)",
+                  color: "var(--vsc-button-secondary-foreground)",
+                }}
+              >
+                Preview
+              </button>
+            )}
+          </div>
         )}
 
         {definition.type === "number" && (

@@ -1,0 +1,21 @@
+{
+  "name": "@c2x/cli",
+  "version": "1.0.0",
+  "description": "Command-line tools for native C2X extension development and publishing.",
+  "type": "module",
+  "bin": {
+    "c2x": "bin/c2x.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@c2x/sdk": "1.0.0",
+    "archiver": "^8.0.0",
+    "yauzl": "^2.10.0"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "license": "MIT"
+}

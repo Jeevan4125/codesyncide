@@ -5,19 +5,29 @@
   "main": "electron/main.js",
   "author": "C2X Team",
   "private": true,
+  "workspaces": [
+    "packages/c2x-sdk",
+    "packages/c2x-cli"
+  ],
   "scripts": {
     "dev": "concurrently -k \"npm:dev:vite\" \"npm:dev:electron\"",
-    "dev:vite": "vite",
-    "dev:electron": "wait-on tcp:5173 && cross-env NODE_ENV=development electron .",
+    "dev:vite": "vite --port 5174 --strictPort",
+    "dev:electron": "wait-on tcp:5174 && cross-env NODE_ENV=development VITE_DEV_SERVER_URL=http://localhost:5174 electron .",
     "build": "tsc && vite build",
     "build:electron": "npm run build && electron-builder",
     "preview": "vite preview",
     "lint": "tsc --noEmit",
+    "c2x": "node packages/c2x-cli/bin/c2x.js",
+    "test:c2x-cli": "npm --workspace @c2x/cli test",
+    "test:keybindings": "node --experimental-strip-types --test electron/keyboardShortcutResolver.test.js",
+    "test:extensions:native": "node --test electron/extensions/nativeExtensionHost.test.js",
+    "test:extensions:native:e2e": "electron electron/extensions/nativeExtensionHost.e2e.js",
     "postinstall": "electron-rebuild -f -w node-pty",
     "rebuild": "electron-rebuild -f -w node-pty"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
+    "@noble/curves": "^1.9.7",
     "@prettier/sync": "^0.6.1",
     "@vscode/emmet-helper": "^2.11.0",
     "@xterm/addon-fit": "^0.11.0",
@@ -31,6 +41,7 @@
     "electron-updater": "^6.8.9",
     "html2canvas": "^1.4.1",
     "keytar": "^7.9.0",
+    "livekit-client": "^2.23.0",
     "lucide-react": "^0.363.0",
     "mime-types": "^3.0.2",
     "minimap": "^0.1.1",
@@ -39,7 +50,7 @@
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-markdown": "^9.1.0",
-    "react-router-dom": "^6.22.3",
+    "react-router-dom": "^7.18.5",
     "react-split-pane": "^3.2.0",
     "react-syntax-highlighter": "^15.6.6",
     "reactflow": "^11.11.4",
@@ -49,6 +60,10 @@
     "vscode-languageserver-types": "^3.18.0",
     "vscode-material-icons": "^0.1.1",
     "ws": "^8.21.3",
+    "y-monaco": "^0.1.6",
+    "y-protocols": "^1.0.7",
+    "yauzl": "^2.10.0",
+    "yjs": "^13.6.33",
     "zustand": "^4.5.7"
   },
   "devDependencies": {
@@ -65,9 +80,9 @@
     "autoprefixer": "^10.4.19",
     "concurrently": "^8.2.2",
     "cross-env": "^7.0.3",
-    "electron": "^29.4.6",
-    "electron-builder": "^24.13.3",
-    "electron-rebuild": "^3.2.9",
+    "electron": "^45.2.3",
+    "electron-builder": "^26.18.0",
+    "@electron/rebuild": "^4.2.1",
     "postcss": "^8.4.38",
     "prettier": "^3.9.6",
     "tailwindcss": "^3.4.3",
@@ -78,13 +93,23 @@
     "vite-plugin-node-polyfills": "^0.28.0",
     "wait-on": "^7.2.0"
   },
+  "overrides": {
+    "dompurify": "3.4.17"
+  },
   "build": {
     "appId": "com.collaborativecloud.ide",
     "productName": "C2X",
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "packages/c2x-sdk/**/*",
       "build/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "electron/androidWindowHost.ps1",
+        "to": "androidWindowHost.ps1"
+      }
     ],
     "directories": {
       "output": "release"

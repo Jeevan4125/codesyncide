@@ -1,5 +1,13 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { SettingsStore } from '../../modules/settings';
+import { CommandService } from '../../services/CommandService';
+import { CommandRegistry } from '../../services/CommandRegistry';
+import { ShortcutRegistry } from '../../modules/keyboard-shortcuts/services/ShortcutRegistry';
+import { ShortcutStorage } from '../../modules/keyboard-shortcuts/services/ShortcutStorage';
+import {
+  formatKeybinding,
+  normalizeKeybinding,
+} from '../../modules/keyboard-shortcuts/services/ShortcutResolver';
 import {
   File,
   Edit,
@@ -7,6 +15,8 @@ import {
   Eye,
   GitBranch,
   Play,
+  User,
+  ChevronDown,
   AlignLeft,
   Terminal,
   HelpCircle,
@@ -18,21 +28,17 @@ import {
   Redo,
   Trash2,
   Settings,
-  User,
-  LogOut,
-  ChevronDown,
+  Focus,
   Sparkles,
   AlertCircle,
   Code,
   SplitSquareHorizontal,
   SplitSquareVertical,
-  PanelLeft,
-  PanelRight,
-  PanelBottom,
   LayoutPanelLeft,
   Maximize,
   Minimize,
   RefreshCw,
+  Network,
   StepForward,
   StepBack,
   SkipForward,
@@ -66,9 +72,9 @@ import {
   FolderInput,
   FilesIcon,
   FileText,
+  MoreVertical,
+  ScanLine,
 } from 'lucide-react';
-import { useAuth } from '../AuthContext';
-import { useNavigate } from 'react-router-dom';
 import QuickOpen from './QuickOpen';
 import { SplitViewManager, unsplitEditor } from './EditorManager/SplitViewManager';
 import SelectionMenuItems from './Selection';
@@ -93,7 +99,6 @@ import ProcessExplorer from './Help/ProcessExplorer';
 import GoToFileModal from './GoTo/GoToFileModal';
 import GoToSymbolModal from './GoTo/GoToSymbolModal';
 import GoToLineModal from './GoTo/GoToLineModal';
-import GoToDefinitionModal from './GoTo/GoToDefinitionModal';
 import {
   selectAllInEditor,
   expandSelection,
@@ -112,8 +117,10 @@ import {
   toggleWordWrap,
   toggleColumnSelection,
   getActiveEditor,
-  setActiveEditor,
   executeMonacoAction,
+  focusOtherEditor,
+  goToLastEditLocation,
+  navigateDiffChange,
   simulateKeyPress,
   toggleLineComment,
   toggleBlockComment,
@@ -125,6 +132,8 @@ import {
   openReplaceInFiles,
   setSearchPanelToggle,
 } from './editorAccess';
+import {
+} from './useCodingActivity';
 
 // ===== HELPER: SAFELY ACCESS ELECTRON API =====
 const getElectronAPI = () => {
@@ -139,6 +148,7 @@ interface MenuItem {
   label: string;
   icon?: React.ReactNode;
   shortcut?: string;
+  commandId?: string;
   action?: () => void;
   items?: MenuItem[];
   disabled?: boolean;
@@ -166,6 +176,17 @@ interface MenuBarProps {
   onToggleSidebar?: () => void;
   onToggleTerminal?: () => void;
   onToggleAI?: () => void;
+  isSidebarOpen?: boolean;
+  isTerminalOpen?: boolean;
+  isAIOpen?: boolean;
+  onToggleSourceControl?: () => void;
+  onFocusModeChange?: (active: boolean, origin?: { x: number; y: number }) => void;
+  onCodeRadar?: () => void;
+  onAIExplain?: () => void;
+  onCodeConnections?: () => void;
+  onApiTraffic?: () => void;
+  isFocusMode?: boolean;
+  isFocusTransitioning?: boolean;
   onRun?: () => void;
   onRunWithoutDebugging?: () => void;
   onStopDebugging?: () => void;
@@ -203,8 +224,9 @@ interface MenuBarProps {
   onToggleDevTools?: () => void;
   onOpenCommandPalette?: () => void;
   onOpenFileByPath?: (path: string) => void;
-  onGoToSymbolInWorkspace?: (symbol: string) => void;
+  onGoToSymbolInWorkspace?: (symbol: { name: string; type: string; file: string; line?: number }) => void;
   onGoToLineInEditor?: (line: number) => void;
+  openEditorPaths?: Array<{ path: string; name: string }>;
   onRunCommandByName?: (command: string) => void;
   onOpenSearch?: () => void;
   files?: Array<{ id: string; name: string; path: string; type: 'file' | 'folder' }>;
@@ -230,7 +252,72 @@ interface MenuBarProps {
   onCopyPath?: () => void;
   onCopyRelativePath?: () => void;
   onEmmetExpand?: () => void;
+  isEditorReadOnly?: boolean;
 }
+
+type PanelIconSide = 'left' | 'bottom' | 'right';
+
+interface MenuShortcutBinding {
+  id: string;
+  title: string;
+  category: string;
+  keybinding: string;
+  when?: string;
+  action: () => void;
+}
+
+const CORE_MENU_COMMAND_IDS: Record<string, string> = {
+  'view:Command Palette...': 'workbench.action.showCommands',
+  'help:Show All Commands': 'workbench.action.showCommands',
+  'go:Go to File...': 'workbench.action.quickOpen',
+  'view:Extensions': 'workbench.action.openExtensions',
+  'view:Toggle Sidebar': 'workbench.action.toggleSidebarVisibility',
+  'view:Terminal': 'workbench.action.toggleTerminal',
+  'terminal:New Terminal': 'workbench.action.terminal.new',
+  'view:Search': 'c2x.menu.edit.find-in-files',
+  'run:Continue': 'c2x.menu.run.start-debugging',
+};
+
+const PanelToggleIcon: React.FC<{
+  side: PanelIconSide;
+  active: boolean;
+}> = ({ side, active }) => (
+  <svg
+    width="15"
+    height="15"
+    viewBox="0 0 16 16"
+    fill="none"
+    aria-hidden="true"
+  >
+    <rect
+      x="2"
+      y="2"
+      width="12"
+      height="12"
+      rx="1.5"
+      stroke="currentColor"
+      strokeWidth="1.2"
+    />
+    {active && side === 'left' && (
+      <rect x="2.6" y="2.6" width="3.2" height="10.8" rx="0.5" fill="currentColor" />
+    )}
+    {active && side === 'right' && (
+      <rect x="10.2" y="2.6" width="3.2" height="10.8" rx="0.5" fill="currentColor" />
+    )}
+    {active && side === 'bottom' && (
+      <rect x="2.6" y="10.2" width="10.8" height="3.2" rx="0.5" fill="currentColor" />
+    )}
+    {side === 'left' && (
+      <line x1="6.2" y1="2.6" x2="6.2" y2="13.4" stroke="currentColor" strokeWidth="1.1" />
+    )}
+    {side === 'right' && (
+      <line x1="9.8" y1="2.6" x2="9.8" y2="13.4" stroke="currentColor" strokeWidth="1.1" />
+    )}
+    {side === 'bottom' && (
+      <line x1="2.6" y1="9.8" x2="13.4" y2="9.8" stroke="currentColor" strokeWidth="1.1" />
+    )}
+  </svg>
+);
 
 // Helper function to get textarea (fallback)
 const getTextarea = (): HTMLTextAreaElement | null => {
@@ -264,6 +351,17 @@ const MenuBar: React.FC<MenuBarProps> = ({
   onToggleSidebar,
   onToggleTerminal,
   onToggleAI,
+  isSidebarOpen = false,
+  isTerminalOpen = false,
+  isAIOpen = false,
+  onToggleSourceControl,
+  onFocusModeChange,
+  onCodeRadar,
+  onAIExplain,
+  onCodeConnections,
+  onApiTraffic,
+  isFocusMode = false,
+  isFocusTransitioning = false,
   onRun,
   onRunWithoutDebugging,
   onStopDebugging,
@@ -303,6 +401,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
   onOpenFileByPath,
   onGoToSymbolInWorkspace,
   onGoToLineInEditor,
+  openEditorPaths = [],
   onRunCommandByName,
   onOpenSearch: onOpenSearchProp,
   files = [],
@@ -328,16 +427,35 @@ const MenuBar: React.FC<MenuBarProps> = ({
   onCopyPath,
   onCopyRelativePath,
   onEmmetExpand,
+  isEditorReadOnly = false,
 }) => {
-  const { user, isGuest, logout } = useAuth();
-  const navigate = useNavigate();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [openSubmenuLabel, setOpenSubmenuLabel] = useState<string | null>(null);
   const [submenuPos, setSubmenuPos] = useState<{ top: number; left: number } | null>(null);
-  const [showUserMenu, setShowUserMenu] = useState(false);
+  const focusButtonRef = useRef<HTMLButtonElement>(null);
+  const [showCodeToolsMenu, setShowCodeToolsMenu] = useState(false);
   const [isQuickOpenOpen, setIsQuickOpenOpen] = useState(false);
   const [splitDirection, setSplitDirection] = useState(SplitViewManager.getState().direction);
   const [isSearchPanelOpen, setIsSearchPanelOpen] = useState(false);
+  const readOnlyEditorActions = new Set([
+    'Undo',
+    'Redo',
+    'Save',
+    'Save All',
+    'Cut',
+    'Paste',
+    'Delete',
+    'Toggle Line Comment',
+    'Toggle Block Comment',
+    'Emmet: Expand Abbreviation',
+    'Copy Line Up',
+    'Copy Line Down',
+    'Move Line Up',
+    'Move Line Down',
+    'Duplicate Selection',
+    'Format Document',
+    'Format Selection',
+  ]);
 
   // View modal states
   const [showEditorLayout, setShowEditorLayout] = useState(false);
@@ -380,8 +498,6 @@ const MenuBar: React.FC<MenuBarProps> = ({
   const [showGoToFile, setShowGoToFile] = useState(false);
   const [showGoToSymbol, setShowGoToSymbol] = useState(false);
   const [showGoToLine, setShowGoToLine] = useState(false);
-  const [showGoToDefinition, setShowGoToDefinition] = useState(false);
-  const [goToDefinitionSymbol, setGoToDefinitionSymbol] = useState<string>('');
   const [currentLineCount, setCurrentLineCount] = useState(0);
   const [goToMode, setGoToMode] = useState<'workspace' | 'editor'>('workspace');
 
@@ -415,13 +531,9 @@ const MenuBar: React.FC<MenuBarProps> = ({
   // Global keyboard shortcuts
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      // Ctrl+Shift+F - Find in Files
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'f') {
-        e.preventDefault();
-        handleFindInFiles();
-      }
+      if (e.defaultPrevented) return;
       // Ctrl+Shift+H - Replace in Files
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'h') {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'h') {
         e.preventDefault();
         handleReplaceInFiles();
       }
@@ -440,38 +552,13 @@ const MenuBar: React.FC<MenuBarProps> = ({
     };
   }, [isSearchPanelOpen]);
 
-  const handleLogout = async () => {
-    await logout();
-    navigate('/login');
-  };
-
-  const getUserInitials = () => {
-    if (isGuest) return 'GU';
-    if (user && 'full_name' in user && user.full_name) {
-      const names = user.full_name.split(' ');
-      return names
-        .map((n) => n[0])
-        .join('')
-        .toUpperCase()
-        .slice(0, 2);
-    }
-    return 'U';
-  };
-
-  const getUserDisplayName = () => {
-    if (isGuest) return 'Guest User';
-    if (user && 'full_name' in user && user.full_name) {
-      return user.full_name;
-    }
-    return 'User';
-  };
-
-  const getUserEmail = () => {
-    if (isGuest) return 'guest@temporary.local';
-    if (user && 'email' in user && user.email) {
-      return user.email;
-    }
-    return 'user@example.com';
+  const toggleFocusMode = () => {
+    if (isFocusTransitioning || !onFocusModeChange) return;
+    const rect = focusButtonRef.current?.getBoundingClientRect();
+    const origin = rect
+      ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+      : undefined;
+    onFocusModeChange(!isFocusMode, origin);
   };
 
   const handleMenuClick = (menuName: string) => {
@@ -754,8 +841,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
   }, [onToggleSidebar]);
 
   const handleOpenExtensions = useCallback(() => {
-    console.log('📋 Extensions');
-    alert('Extensions panel coming soon!');
+    void CommandService.execute('workbench.action.openExtensions');
   }, []);
 
   const handleOpenChat = useCallback(() => {
@@ -968,8 +1054,9 @@ const MenuBar: React.FC<MenuBarProps> = ({
   }, [onGoToSymbol]);
 
   const handleGoToSymbolEditor = useCallback(() => {
-    setGoToMode('editor');
-    setShowGoToSymbol(true);
+    if (!executeMonacoAction('editor.action.quickOutline')) {
+      console.warn('Go to Symbol in Editor is unavailable for the active language.');
+    }
   }, []);
 
   const handleGoToLine = useCallback(() => {
@@ -981,271 +1068,108 @@ const MenuBar: React.FC<MenuBarProps> = ({
   }, [onGoToLine]);
 
   const handleGoToLineExecute = useCallback((line: number) => {
-    console.log(`📋 Go to line: ${line}`);
-    const editorElement = document.querySelector('.monaco-editor');
-    if (editorElement) {
-      const event = new KeyboardEvent('keydown', {
-        key: 'g',
-        code: 'KeyG',
-        ctrlKey: true,
-        metaKey: true,
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      });
-      editorElement.dispatchEvent(event);
-
-      setTimeout(() => {
-        const inputEvent = new KeyboardEvent('keydown', {
-          key: String(line),
-          code: `Digit${line}`,
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-        });
-        editorElement.dispatchEvent(inputEvent);
-
-        setTimeout(() => {
-          const enterEvent = new KeyboardEvent('keydown', {
-            key: 'Enter',
-            code: 'Enter',
-            bubbles: true,
-            cancelable: true,
-            composed: true,
-          });
-          editorElement.dispatchEvent(enterEvent);
-        }, 100);
-      }, 100);
-    } else {
-      alert(`Go to line: ${line}`);
+    if (onGoToLineInEditor) {
+      onGoToLineInEditor(line);
+      return;
     }
-  }, []);
+    editorRef?.current?.goToLine?.(line);
+  }, [editorRef, onGoToLineInEditor]);
 
   const handleGoToDefinition = useCallback(() => {
-    console.log('📋 Go to Definition');
-    const editorElement = document.querySelector('.monaco-editor');
-    if (editorElement) {
-      const event = new KeyboardEvent('keydown', {
-        key: 'F12',
-        code: 'F12',
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      });
-      editorElement.dispatchEvent(event);
+    if (!executeMonacoAction('editor.action.revealDefinition')) {
+      console.warn('Go to Definition is unavailable for the active language.');
     }
   }, []);
 
   const handleGoToDeclaration = useCallback(() => {
-    console.log('📋 Go to Declaration');
-    const editorElement = document.querySelector('.monaco-editor');
-    if (editorElement) {
-      const event = new KeyboardEvent('keydown', {
-        key: 'F12',
-        code: 'F12',
-        ctrlKey: true,
-        metaKey: true,
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      });
-      editorElement.dispatchEvent(event);
+    if (!executeMonacoAction('editor.action.goToDeclaration')) {
+      console.warn('Go to Declaration is unavailable for the active language.');
     }
   }, []);
 
   const handleGoToTypeDefinition = useCallback(() => {
-    console.log('📋 Go to Type Definition');
-    const editorElement = document.querySelector('.monaco-editor');
-    if (editorElement) {
-      const event = new KeyboardEvent('keydown', {
-        key: 't',
-        code: 'KeyT',
-        ctrlKey: true,
-        shiftKey: true,
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      });
-      editorElement.dispatchEvent(event);
+    if (!executeMonacoAction('editor.action.goToTypeDefinition')) {
+      console.warn('Go to Type Definition is unavailable for the active language.');
     }
   }, []);
 
   const handleGoToImplementations = useCallback(() => {
-    console.log('📋 Go to Implementations');
-    const editorElement = document.querySelector('.monaco-editor');
-    if (editorElement) {
-      const event = new KeyboardEvent('keydown', {
-        key: 'F12',
-        code: 'F12',
-        ctrlKey: true,
-        metaKey: true,
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      });
-      editorElement.dispatchEvent(event);
+    if (!executeMonacoAction('editor.action.goToImplementation')) {
+      console.warn('Go to Implementations is unavailable for the active language.');
     }
   }, []);
 
   const handleGoToReferences = useCallback(() => {
-    console.log('📋 Go to References');
-    const editorElement = document.querySelector('.monaco-editor');
-    if (editorElement) {
-      const event = new KeyboardEvent('keydown', {
-        key: 'F12',
-        code: 'F12',
-        shiftKey: true,
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      });
-      editorElement.dispatchEvent(event);
+    if (!executeMonacoAction('editor.action.goToReferences')) {
+      console.warn('Go to References is unavailable for the active language.');
     }
   }, []);
 
   const handleGoToBracket = useCallback(() => {
-    console.log('📋 Go to Bracket');
-    const editorElement = document.querySelector('.monaco-editor');
-    if (editorElement) {
-      const event = new KeyboardEvent('keydown', {
-        key: '\\',
-        code: 'Backslash',
-        ctrlKey: true,
-        shiftKey: true,
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      });
-      editorElement.dispatchEvent(event);
+    if (!executeMonacoAction('editor.action.jumpToBracket')) {
+      console.warn('Go to Bracket is unavailable for the active editor.');
     }
   }, []);
 
   const handleNavigateBack = useCallback(() => {
-    if (window.history.length > 1) {
-      window.history.back();
+    if (!executeMonacoAction('cursorUndo')) {
+      console.warn('No editor navigation history is available.');
     }
   }, []);
 
   const handleNavigateForward = useCallback(() => {
-    if (window.history.length > 1) {
-      window.history.forward();
+    if (!executeMonacoAction('cursorRedo')) {
+      console.warn('No forward editor navigation history is available.');
     }
   }, []);
 
   const handleLastEditLocation = useCallback(() => {
-    console.log('📋 Go to last edit location');
-    const editorElement = document.querySelector('.monaco-editor');
-    if (editorElement) {
-      const event = new KeyboardEvent('keydown', {
-        key: 'q',
-        code: 'KeyQ',
-        ctrlKey: true,
-        metaKey: true,
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      });
-      editorElement.dispatchEvent(event);
+    if (!goToLastEditLocation()) {
+      console.warn('No previous editor location is available.');
     }
   }, []);
 
   const handleSwitchEditor = useCallback(() => {
-    console.log('📋 Switch Editor');
-    const editorElement = document.querySelector('.monaco-editor');
-    if (editorElement) {
-      const event = new KeyboardEvent('keydown', {
-        key: 'Tab',
-        code: 'Tab',
-        ctrlKey: true,
-        metaKey: true,
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      });
-      editorElement.dispatchEvent(event);
-    }
-  }, []);
+    if (openEditorPaths.length < 2 || !onOpenFileByPath) return;
+
+    const uri = getActiveEditor()?.getModel?.()?.uri;
+    const activePath = uri?.scheme === 'inmemory'
+      ? decodeURIComponent(uri.path.replace(/^\//, ''))
+      : uri?.fsPath ?? uri?.path;
+    const activeIndex = openEditorPaths.findIndex(
+      (file) => file.path.replace(/\\/g, '/').toLowerCase() === activePath?.replace(/\\/g, '/').toLowerCase()
+    );
+    const nextFile = openEditorPaths[(activeIndex + 1 + openEditorPaths.length) % openEditorPaths.length];
+    onOpenFileByPath(nextFile.path);
+  }, [onOpenFileByPath, openEditorPaths]);
 
   const handleSwitchGroup = useCallback(() => {
-    console.log('📋 Switch group');
-    const editorElement = document.querySelector('.monaco-editor');
-    if (editorElement) {
-      const event = new KeyboardEvent('keydown', {
-        key: 'Tab',
-        code: 'Tab',
-        ctrlKey: true,
-        altKey: true,
-        metaKey: true,
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      });
-      editorElement.dispatchEvent(event);
+    if (!focusOtherEditor()) {
+      console.warn('Switch Group requires two open editor groups.');
     }
   }, []);
 
   const handleNextProblem = useCallback(() => {
-    console.log('📋 Next Problem');
-    const editorElement = document.querySelector('.monaco-editor');
-    if (editorElement) {
-      const event = new KeyboardEvent('keydown', {
-        key: 'F8',
-        code: 'F8',
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      });
-      editorElement.dispatchEvent(event);
+    if (!executeMonacoAction('editor.action.marker.nextInFiles')) {
+      console.warn('No next problem is available.');
     }
   }, []);
 
   const handlePreviousProblem = useCallback(() => {
-    console.log('📋 Previous Problem');
-    const editorElement = document.querySelector('.monaco-editor');
-    if (editorElement) {
-      const event = new KeyboardEvent('keydown', {
-        key: 'F8',
-        code: 'F8',
-        shiftKey: true,
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      });
-      editorElement.dispatchEvent(event);
+    if (!executeMonacoAction('editor.action.marker.prevInFiles')) {
+      console.warn('No previous problem is available.');
     }
   }, []);
 
   const handleNextChange = useCallback(() => {
-    console.log('📋 Next change');
-    const editorElement = document.querySelector('.monaco-editor');
-    if (editorElement) {
-      const event = new KeyboardEvent('keydown', {
-        key: 'F12',
-        code: 'F12',
-        ctrlKey: true,
-        shiftKey: true,
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      });
-      editorElement.dispatchEvent(event);
+    if (!navigateDiffChange(1)) {
+      console.warn('Change navigation is only available in a diff editor.');
     }
   }, []);
 
   const handlePreviousChange = useCallback(() => {
-    console.log('📋 Previous change');
-    const editorElement = document.querySelector('.monaco-editor');
-    if (editorElement) {
-      const event = new KeyboardEvent('keydown', {
-        key: 'F11',
-        code: 'F11',
-        ctrlKey: true,
-        shiftKey: true,
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      });
-      editorElement.dispatchEvent(event);
+    if (!navigateDiffChange(-1)) {
+      console.warn('Change navigation is only available in a diff editor.');
     }
   }, []);
 
@@ -1424,7 +1348,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
         {
           label: 'New Folder',
           icon: <Plus size={14} />,
-          shortcut: 'Ctrl+Alt+Windows+N',
+          shortcut: 'Ctrl+Alt+N',
           action: onNewFolder,
         },
         {
@@ -1636,7 +1560,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
         onToggleStatusBar: () => handleToggleViewSetting('statusBar', !viewSettings.statusBar),
         onToggleEditorTabs: () => handleToggleViewSetting('editorTabs', !viewSettings.editorTabs),
         onOpenExplorer: handleOpenExplorer,
-        onOpenSearch: handleOpenSearch,
+        onOpenSearch: handleFindInFiles,
         onOpenView: handleOpenView,
         onOpenSourceControl: handleOpenSourceControl,
         onOpenDebug: handleOpenDebug,
@@ -1713,7 +1637,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
         },
         {
           label: 'Go to Declaration',
-          shortcut: 'Ctrl+F12',
+          shortcut: 'Ctrl+Alt+F12',
           icon: <File size={14} />,
           action: handleGoToDeclaration,
         },
@@ -1796,7 +1720,14 @@ const MenuBar: React.FC<MenuBarProps> = ({
           shortcut: 'Shift+F5',
           action: onStopDebugging,
         },
-        { label: 'Restart Debugging', shortcut: 'Ctrl+Shift+F5' },
+        {
+          label: 'Restart Debugging',
+          shortcut: 'Ctrl+Shift+F5',
+          action: () => {
+            onStopDebugging?.();
+            onRun?.();
+          },
+        },
         { label: '---' },
         { label: 'Open Configurations' },
         { label: 'Add Configuration...' },
@@ -1819,7 +1750,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
           shortcut: 'Shift+F11',
           action: onStepOut,
         },
-        { label: 'Continue', shortcut: 'F5' },
+        { label: 'Continue', shortcut: 'F5', action: onRun },
         { label: '---' },
         {
           label: 'Toggle Breakpoint',
@@ -1831,7 +1762,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
         { label: 'Disable All Breakpoints' },
         { label: 'Remove All Breakpoints' },
         { label: '---' },
-        { label: 'Run Task', shortcut: 'Ctrl+Shift+B' },
+        { label: 'Run Task', action: onRunTask },
       ],
     },
     {
@@ -1845,12 +1776,20 @@ const MenuBar: React.FC<MenuBarProps> = ({
           action: onNewTerminal,
         },
         { label: 'Split Terminal', shortcut: 'Ctrl+Shift+5', action: onSplitTerminal },
-        { label: 'New Terminal Window', shortcut: 'Ctrl+Shift+Alt+', action: onNewTerminalWindow },
+        { label: 'New Terminal Window', action: onNewTerminalWindow },
         { label: '---' },
-        { label: 'Run Task...', shortcut: 'Ctrl+Shift+B', action: onRunTask },
+        { label: 'Run Task...', action: onRunTask },
         { label: 'Run Build Task...', shortcut: 'Ctrl+Shift+B', action: onRunBuildTask },
-        { label: 'Run Active File', shortcut: 'Ctrl+Shift+Enter', action: onRunActiveFile },
-        { label: 'Run Selected Text', shortcut: 'Ctrl+Shift+Enter', action: onRunSelectedText },
+        {
+          label: 'Run Active File',
+          shortcut: 'Ctrl+Shift+Enter',
+          action: () => {
+            const selection = getActiveEditor()?.getSelection?.();
+            if (selection && !selection.isEmpty()) onRunSelectedText?.();
+            else onRunActiveFile?.();
+          },
+        },
+        { label: 'Run Selected Text', action: onRunSelectedText },
         { label: '---' },
         { label: 'Show Running Tasks...', action: onShowRunningTasks },
         { label: 'Restart Running Task...', action: onRestartRunningTask },
@@ -1861,7 +1800,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
         { label: '---' },
         {
           label: 'Clear Terminal',
-          shortcut: 'Ctrl+K',
+          shortcut: 'Ctrl+Shift+K',
           action: onClearTerminal,
         },
         { label: 'Kill Terminal', action: onKillTerminal },
@@ -1983,6 +1922,94 @@ const MenuBar: React.FC<MenuBarProps> = ({
     },
   ];
 
+  const menuShortcutBindingsRef = useRef<MenuShortcutBinding[]>([]);
+  const menuItemCommandIdsRef = useRef(new WeakMap<MenuItem, string>());
+  const currentMenuShortcutBindings: MenuShortcutBinding[] = [];
+  const currentMenuItemCommandIds = new WeakMap<MenuItem, string>();
+
+  const collectMenuShortcuts = (
+    menuId: string,
+    category: string,
+    items: MenuItem[],
+    path: number[] = [],
+  ) => {
+    items.forEach((item, index) => {
+      const itemPath = [...path, index];
+      if (item.items) {
+        collectMenuShortcuts(menuId, category, item.items, itemPath);
+        return;
+      }
+      if (!item.shortcut || !item.action) return;
+
+      const aliasId = CORE_MENU_COMMAND_IDS[`${menuId}:${item.label}`];
+      const labelId = item.label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const id = aliasId || `c2x.menu.${menuId}.${labelId}`;
+      const keybinding = normalizeKeybinding(item.shortcut);
+      if (!keybinding) return;
+
+      currentMenuItemCommandIds.set(item, id);
+      if (aliasId) return;
+
+      const editorOnlyEditCommands =
+        menuId === 'edit' &&
+        !['Find', 'Replace', 'Find in Files', 'Replace in Files'].includes(item.label);
+      currentMenuShortcutBindings.push({
+        id,
+        title: item.label,
+        category,
+        keybinding,
+        when: editorOnlyEditCommands || menuId === 'selection' || menuId === 'go'
+          ? 'editorTextFocus'
+          : menuId === 'terminal' && item.label === 'Clear Terminal'
+            ? 'terminalFocus'
+            : menuId === 'run' && ['Continue', 'Step Over', 'Step Into', 'Step Out'].includes(item.label)
+              ? 'debuggerFocus'
+              : menuId === 'view' && item.label === 'Toggle Full Screen'
+                ? '!debuggerFocus'
+            : undefined,
+        action: item.action,
+      });
+    });
+  };
+
+  menus.forEach((menu) => collectMenuShortcuts(menu.id, menu.label, menu.items));
+  currentMenuShortcutBindings.push({
+    id: 'c2x.action.toggleFocusMode',
+    title: 'Toggle Focus Mode',
+    category: 'View',
+    keybinding: 'ctrl+alt+shift+f',
+    action: toggleFocusMode,
+  });
+  menuShortcutBindingsRef.current = currentMenuShortcutBindings;
+  menuItemCommandIdsRef.current = currentMenuItemCommandIds;
+
+  useEffect(() => {
+    const commands = menuShortcutBindingsRef.current.map((binding) => ({
+      id: binding.id,
+      title: binding.title,
+      category: binding.category,
+      shortcut: formatKeybinding(binding.keybinding),
+      keybinding: binding.keybinding,
+      when: binding.when,
+      run: () => {
+        const current = menuShortcutBindingsRef.current.find((entry) => entry.id === binding.id);
+        current?.action();
+      },
+    }));
+    return CommandRegistry.registerMany(commands);
+  }, []);
+
+  const [, setShortcutRevision] = useState(0);
+  useEffect(() => {
+    const refresh = () => setShortcutRevision((revision) => revision + 1);
+    const unsubscribeCommands = CommandRegistry.subscribe(refresh);
+    const unsubscribeKeybindings = ShortcutStorage.subscribe(refresh);
+    return () => {
+      unsubscribeCommands();
+      unsubscribeKeybindings();
+    };
+  }, []);
+
   // ===== RENDER MENU ITEMS WITH PROPER SUBMENU POSITIONING =====
   const renderMenuItems = (items: MenuItem[], isSubmenu: boolean = false) => {
     return items.map((item, index) => {
@@ -2016,7 +2043,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
             </button>
             {isSubOpen && submenuPos && (
               <div
-                className="fixed min-w-[260px] max-w-[320px] bg-card border border-border rounded-md shadow-2xl z-[60] py-1.5 max-h-[70vh] overflow-y-auto"
+                className="fixed min-w-[260px] max-w-[320px] bg-card border border-border rounded-md shadow-2xl z-[60] py-1.5 max-h-[70vh] overflow-y-auto menu-scrollbar-hidden"
                 style={{
                   left: submenuPos.left,
                   top: submenuPos.top,
@@ -2041,18 +2068,23 @@ const MenuBar: React.FC<MenuBarProps> = ({
       const isExit = item.label === 'Exit';
       const isClearRecent = item.label === 'Clear Recent Items';
       const isNoRecent = item.label === 'No recent folders or files';
+      const isReadOnlyAction = isEditorReadOnly && readOnlyEditorActions.has(item.label);
       
       return (
         <button
           key={index}
-          disabled={item.disabled}
-          onClick={() => handleMenuItemClick(item.action)}
+          disabled={item.disabled || isReadOnlyAction}
+          onClick={() => {
+            if (!isReadOnlyAction) handleMenuItemClick(item.action);
+          }}
           className={`flex items-center justify-between w-full px-3 py-1.5 text-xs hover:bg-btn-hover hover:text-primary transition-colors duration-150 rounded ${
             isAskCodeSync ? 'text-blue-400 font-medium' : 'text-secondary'
           } ${isExit ? 'text-red-500 hover:text-red-400 hover:bg-red-500/10' : ''} ${
             isClearRecent ? 'text-red-400 hover:text-red-300 hover:bg-red-500/10' : ''
           } ${isNoRecent ? 'text-secondary/40 cursor-default hover:bg-transparent' : ''} ${
-            item.disabled ? 'opacity-40 cursor-default hover:bg-transparent hover:text-secondary' : ''
+            item.disabled || isReadOnlyAction
+              ? 'opacity-40 cursor-default hover:bg-transparent hover:text-secondary'
+              : ''
           }`}
         >
           <span className="flex items-center gap-2">
@@ -2064,7 +2096,16 @@ const MenuBar: React.FC<MenuBarProps> = ({
               </span>
             )}
           </span>
-          {item.shortcut && <span className="text-[10px] text-secondary/50">{item.shortcut}</span>}
+          {(() => {
+            const commandId = menuItemCommandIdsRef.current.get(item);
+            const binding = commandId
+              ? ShortcutRegistry.getById(commandId)?.keybinding
+              : null;
+            const shortcut = formatKeybinding(binding ?? null);
+            return shortcut
+              ? <span className="text-[10px] text-secondary/50">{shortcut}</span>
+              : null;
+          })()}
         </button>
       );
     });
@@ -2096,7 +2137,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
 
               {openMenu === menu.id && (
                 <div
-                  className="absolute left-0 top-full mt-0.5 min-w-[240px] bg-card border border-border rounded-md shadow-lg z-50 py-1 max-h-[80vh] overflow-y-auto"
+                  className="absolute left-0 top-full mt-0.5 min-w-[240px] bg-card border border-border rounded-md shadow-lg z-50 py-1 max-h-[80vh] overflow-y-auto menu-scrollbar-hidden"
                   onMouseEnter={() => {
                     if (timeoutRef.current) {
                       clearTimeout(timeoutRef.current);
@@ -2145,7 +2186,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
           </button>
         </div>
 
-        {/* Right: Quick actions & User Menu */}
+        {/* Right: Quick actions & workspace controls */}
         <div className="flex items-center gap-1">
           <button
             onClick={onRun}
@@ -2166,24 +2207,27 @@ const MenuBar: React.FC<MenuBarProps> = ({
 
           <button
             onClick={onToggleSidebar}
-            className="p-1 rounded hover:bg-btn-hover text-secondary hover:text-primary transition-colors duration-150"
+            aria-pressed={isSidebarOpen}
+            className="p-1 rounded text-secondary hover:bg-btn-hover hover:text-primary transition-colors duration-150"
             title="Toggle Primary Side Bar (Ctrl+B)"
           >
-            <PanelLeft size={15} />
+            <PanelToggleIcon side="left" active={isSidebarOpen} />
           </button>
           <button
             onClick={onToggleTerminal}
-            className="p-1 rounded hover:bg-btn-hover text-secondary hover:text-primary transition-colors duration-150"
+            aria-pressed={isTerminalOpen}
+            className="p-1 rounded text-secondary hover:bg-btn-hover hover:text-primary transition-colors duration-150"
             title="Toggle Panel (Ctrl+`)"
           >
-            <PanelBottom size={15} />
+            <PanelToggleIcon side="bottom" active={isTerminalOpen} />
           </button>
           <button
             onClick={onToggleAI}
-            className="p-1 rounded hover:bg-btn-hover text-secondary hover:text-primary transition-colors duration-150"
+            aria-pressed={isAIOpen}
+            className="p-1 rounded text-secondary hover:bg-btn-hover hover:text-primary transition-colors duration-150"
             title="Toggle AI Assistant (Ctrl+Shift+A)"
           >
-            <PanelRight size={15} />
+            <PanelToggleIcon side="right" active={isAIOpen} />
           </button>
 
           <div className="w-px h-5 bg-border mx-1" />
@@ -2209,64 +2253,70 @@ const MenuBar: React.FC<MenuBarProps> = ({
             </button>
           </div>
 
+          <button
+            type="button"
+            onClick={onApiTraffic}
+            className="rounded p-1 text-secondary transition-colors duration-150 hover:bg-btn-hover hover:text-primary"
+            title="API Traffic"
+            aria-label="API Traffic"
+          >
+            <Network size={15} />
+          </button>
+          <button
+            ref={focusButtonRef}
+            onClick={toggleFocusMode}
+            disabled={isFocusTransitioning}
+            className={`p-1 rounded hover:bg-btn-hover text-secondary hover:text-primary transition-colors duration-150 ${
+              isFocusMode ? 'bg-primary/10 text-primary' : ''
+            }`}
+            title="Focus Mode (Ctrl+Alt+Shift+F)"
+            aria-label="Focus Mode"
+          >
+            <Focus size={15} />
+          </button>
           <div className="relative">
             <button
-              onClick={() => setShowUserMenu(!showUserMenu)}
-              className="flex items-center gap-1.5 p-0.5 rounded hover:bg-btn-hover transition-colors duration-150"
-              title="User Menu"
+              type="button"
+              onClick={() => setShowCodeToolsMenu((open) => !open)}
+              className={`p-1 rounded hover:bg-btn-hover text-secondary hover:text-primary transition-colors duration-150 ${
+                showCodeToolsMenu ? 'bg-primary/10 text-primary' : ''
+              }`}
+              title="Code tools"
+              aria-label="Code tools"
+              aria-haspopup="menu"
+              aria-expanded={showCodeToolsMenu}
             >
-              <div
-                className={`w-6 h-6 rounded-full flex items-center justify-center ${
-                  isGuest ? 'bg-secondary/30' : 'bg-primary/20'
-                }`}
-              >
-                <span
-                  className={`text-[10px] font-semibold ${isGuest ? 'text-secondary' : 'text-primary'}`}
-                >
-                  {getUserInitials()}
-                </span>
-              </div>
-              <ChevronDown size={12} className="text-secondary" />
+              <MoreVertical size={15} />
             </button>
-
-            {showUserMenu && (
+            {showCodeToolsMenu && (
               <>
-                <div className="fixed inset-0 z-40" onClick={() => setShowUserMenu(false)} />
-                <div className="absolute right-0 top-full mt-1 w-56 bg-card border border-border rounded-md shadow-lg z-50 overflow-hidden">
-                  <div className="px-3 py-2 border-b border-border">
-                    <p className="text-xs font-medium text-primary truncate">
-                      {getUserDisplayName()}
-                      {isGuest && (
-                        <span className="ml-2 px-1.5 py-0.5 text-[8px] bg-secondary/20 text-secondary rounded-full font-medium">
-                          Guest
-                        </span>
-                      )}
-                    </p>
-                    <p className="text-xs text-secondary/70 truncate">{getUserEmail()}</p>
-                  </div>
-                  <button
-                    className="w-full px-3 py-2 text-left text-xs text-secondary hover:bg-btn-hover transition-colors duration-150 flex items-center gap-2"
-                    title="Profile"
-                  >
-                    <User size={14} />
-                    Profile
-                  </button>
-                  <button
-                    onClick={onSettings}
-                    className="w-full px-3 py-2 text-left text-xs text-secondary hover:bg-btn-hover transition-colors duration-150 flex items-center gap-2"
-                    title="Settings"
-                  >
-                    <Settings size={14} />
-                    Settings
-                  </button>
-                  <button
-                    onClick={handleLogout}
-                    className="w-full px-3 py-2 text-left text-xs text-red-500 hover:bg-red-500/10 transition-colors duration-150 flex items-center gap-2 border-t border-border"
-                    title="Sign Out"
-                  >
-                    <LogOut size={14} />
-                    Sign Out
-                  </button>
+                <button
+                  type="button"
+                  aria-label="Close code tools menu"
+                  className="fixed inset-0 z-40 cursor-default"
+                  onClick={() => setShowCodeToolsMenu(false)}
+                />
+                <div className="absolute right-0 top-full z-50 mt-1 min-w-[170px] rounded-md border border-border bg-card/95 p-1 shadow-xl backdrop-blur">
+                  {[
+                    { label: 'Code Radar', icon: ScanLine, action: onCodeRadar },
+                    { label: 'AI Explain', icon: Sparkles, action: onAIExplain },
+                    { label: 'Code Connections', icon: GitBranch, action: onCodeConnections },
+                  ].map(({ label, icon: Icon, action }) => (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => {
+                        action?.();
+                        setShowCodeToolsMenu(false);
+                      }}
+                      className="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-[11px] text-secondary transition-colors hover:bg-btn-hover hover:text-primary"
+                      title={label}
+                      role="menuitem"
+                    >
+                      <Icon size={14} />
+                      <span>{label}</span>
+                    </button>
+                  ))}
                 </div>
               </>
             )}
@@ -2279,7 +2329,10 @@ const MenuBar: React.FC<MenuBarProps> = ({
         isOpen={isQuickOpenOpen}
         onClose={() => setIsQuickOpenOpen(false)}
         onOpenFile={onOpenFileByPath}
-        onGoToSymbol={onGoToSymbolInWorkspace}
+        onGoToSymbol={(symbolName) => {
+          const symbol = symbols.find((item) => item.name === symbolName);
+          if (symbol) onGoToSymbolInWorkspace?.(symbol);
+        }}
         onGoToLine={onGoToLineInEditor}
         onRunCommand={onRunCommandByName}
         onOpenSearch={handleOpenSearch}
@@ -2390,27 +2443,6 @@ const MenuBar: React.FC<MenuBarProps> = ({
         currentFile={files.find((f) => f.id === 'active')?.path}
       />
 
-      <GoToDefinitionModal
-        isOpen={showGoToDefinition}
-        onClose={() => setShowGoToDefinition(false)}
-        definitions={[
-          {
-            name: goToDefinitionSymbol || 'Example',
-            file: 'src/example.ts',
-            line: 42,
-            type: 'Function',
-            preview: 'function example() { return true; }',
-          },
-        ]}
-        onSelect={(def) => {
-          console.log('Selected definition:', def);
-          if (onGoToLineInEditor) {
-            onGoToLineInEditor(def.line);
-          }
-          setShowGoToDefinition(false);
-        }}
-        currentSymbol={goToDefinitionSymbol}
-      />
     </>
   );
 };

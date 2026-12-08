@@ -1,17 +1,12 @@
 import React, { useState, useRef, useEffect } from "react";
 import {
   SplitSquareHorizontal,
-  Trash2,
-  Eraser,
   ChevronDown,
   MoreHorizontal,
   Maximize2,
   Minimize2,
   X,
   Plus,
-  RotateCw,
-  Copy,
-  Settings,
   Terminal,
 } from "lucide-react";
 import { TerminalProfile } from "../../store/terminalStore";
@@ -38,14 +33,6 @@ const PROFILE_LABELS: Record<TerminalProfile, string> = {
   cmd: "Command Prompt",
   bash: "Bash",
   zsh: "Zsh",
-};
-
-const PROFILE_SHORT: Record<TerminalProfile, string> = {
-  pwsh: "PS7",
-  powershell: "PS",
-  cmd: "CMD",
-  bash: "bash",
-  zsh: "zsh",
 };
 
 const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
@@ -122,7 +109,7 @@ const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
   };
 
   const btnClass =
-    "flex items-center justify-center p-1 rounded-sm transition-colors duration-100 leading-none disabled:opacity-40 disabled:cursor-not-allowed";
+    "flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors duration-100 leading-none disabled:opacity-40 disabled:cursor-not-allowed";
 
   const dropdownStyle: React.CSSProperties = {
     backgroundColor: "var(--vsc-menu-background, #252526)",
@@ -138,29 +125,28 @@ const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
 
   return (
     <div
-      className="flex items-center gap-0.5 px-1.5 h-[28px] flex-shrink-0 leading-none box-border overflow-visible relative z-10"
+      className="flex h-8 min-w-0 flex-shrink-0 items-center gap-1 px-1.5 leading-none box-border overflow-visible relative z-10"
       style={{ backgroundColor: "var(--vsc-panel-background, #1e1e1e)" }}
     >
       {/* Profile Dropdown */}
-      <div className="relative flex items-center h-full" ref={profileRef}>
+      <div className="relative flex h-full min-w-0 items-center" ref={profileRef}>
         <button
           onClick={() => {
             if (!isProfileOpen) checkSpaceAndOpen(setIsProfileOpen, profileRef);
             else setIsProfileOpen(false);
           }}
-          className="flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-[11px] font-mono leading-none bg-transparent transition-colors duration-100"
+          className="flex h-7 min-w-0 max-w-[170px] items-center gap-1 rounded-md px-1.5 text-[10px] font-mono leading-none bg-transparent transition-colors duration-100"
           style={iconBtnStyle}
           onMouseEnter={handleIconEnter}
           onMouseLeave={handleIconLeave}
+          title={`Default profile: ${PROFILE_LABELS[selectedProfile]}`}
         >
-          <Terminal size={11} className="shrink-0" />
-          <span className="font-semibold leading-none" style={{ color: "var(--vsc-accent-color, #007acc)" }}>
-            {PROFILE_SHORT[selectedProfile]}
+          <Terminal size={15} className="shrink-0" />
+          <span className="truncate font-semibold leading-none" style={{ color: "var(--vsc-accent-color, #007acc)" }}>
+            {PROFILE_LABELS[selectedProfile]}
           </span>
-          <span className="mx-0.5 leading-none" style={{ color: "var(--vsc-description-foreground, #808080)" }}>
-            |
-          </span>
-          <ChevronDown size={11} className="shrink-0" style={{ color: "var(--vsc-description-foreground, #808080)" }} />
+          <Divider />
+          <ChevronDown size={14} className="shrink-0" style={{ color: "var(--vsc-description-foreground, #808080)" }} />
         </button>
 
         {isProfileOpen && (
@@ -194,27 +180,7 @@ const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
 
       {/* Action Buttons */}
       <button onClick={onSplit} className={btnClass} style={iconBtnStyle} onMouseEnter={handleIconEnter} onMouseLeave={handleIconLeave} title="Split Terminal (Ctrl+Shift+5)">
-        <SplitSquareHorizontal size={13} className="shrink-0" />
-      </button>
-
-      {onRestart && (
-        <button onClick={onRestart} className={btnClass} style={iconBtnStyle} onMouseEnter={handleIconEnter} onMouseLeave={handleIconLeave} title="Restart Terminal">
-          <RotateCw size={12} className="shrink-0" />
-        </button>
-      )}
-
-      {onDuplicate && (
-        <button onClick={onDuplicate} className={btnClass} style={iconBtnStyle} onMouseEnter={handleIconEnter} onMouseLeave={handleIconLeave} title="Duplicate Terminal">
-          <Copy size={12} className="shrink-0" />
-        </button>
-      )}
-
-      <button onClick={onKill} className={btnClass} style={iconBtnStyle} onMouseEnter={handleIconEnter} onMouseLeave={handleIconLeave} title="Kill Terminal (Del)">
-        <Trash2 size={12} className="shrink-0" />
-      </button>
-
-      <button onClick={onClear} className={btnClass} style={iconBtnStyle} onMouseEnter={handleIconEnter} onMouseLeave={handleIconLeave} title="Clear Terminal (Ctrl+L)">
-        <Eraser size={12} className="shrink-0" />
+        <SplitSquareHorizontal size={16} className="shrink-0" />
       </button>
 
       <Divider />
@@ -228,25 +194,27 @@ const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
               onNew?.();
             }}
             className={btnClass}
-            style={{ ...iconBtnStyle, borderRight: "1px solid var(--vsc-panel-border, #2d2d2d)" }}
+            style={iconBtnStyle}
             onMouseEnter={handleIconEnter}
             onMouseLeave={handleIconLeave}
             title="New Terminal (Ctrl+Shift+`)"
           >
-            <Plus size={13} className="shrink-0" />
+            <Plus size={16} className="shrink-0" />
           </button>
+          <Divider />
           <button
             onClick={(e) => {
               e.stopPropagation();
               if (!isPlusMenuOpen) checkSpaceAndOpen(setIsPlusMenuOpen, plusMenuRef);
               else setIsPlusMenuOpen(false);
             }}
-            className={`${btnClass} px-0.5`}
+            className={`${btnClass} w-6`}
             style={iconBtnStyle}
             onMouseEnter={handleIconEnter}
             onMouseLeave={handleIconLeave}
+            title="Select terminal profile"
           >
-            <ChevronDown size={10} className="shrink-0" />
+            <ChevronDown size={14} className="shrink-0" />
           </button>
         </div>
 
@@ -321,7 +289,7 @@ const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
           onMouseLeave={handleIconLeave}
           title="More Actions"
         >
-          <MoreHorizontal size={13} className="shrink-0" />
+          <MoreHorizontal size={16} className="shrink-0" />
         </button>
 
         {isOverflowOpen && (
@@ -349,19 +317,19 @@ const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
       {/* Panel Controls */}
       {onMaximize && (
         <button onClick={onMaximize} className={btnClass} style={iconBtnStyle} onMouseEnter={handleIconEnter} onMouseLeave={handleIconLeave} title={isMaximized ? "Restore Panel" : "Maximize Panel"}>
-          {isMaximized ? <Minimize2 size={12} className="shrink-0" /> : <Maximize2 size={12} className="shrink-0" />}
+          {isMaximized ? <Minimize2 size={16} className="shrink-0" /> : <Maximize2 size={16} className="shrink-0" />}
         </button>
       )}
 
       {onClose && (
         <button onClick={onClose} className={btnClass} style={iconBtnStyle} onMouseEnter={handleIconEnter} onMouseLeave={handleIconLeave} title="Close Panel">
-          <X size={12} className="shrink-0" />
+          <X size={16} className="shrink-0" />
         </button>
       )}
 
       {toast && (
         <div
-          className="absolute top-[32px] right-2 px-3 py-1.5 rounded shadow-lg text-[11px] z-50"
+          className="absolute top-[40px] right-2 px-3 py-1.5 rounded shadow-lg text-[11px] z-50"
           style={{
             backgroundColor: "var(--vsc-menu-background, #252526)",
             border: "1px solid var(--vsc-menu-border, #2d2d2d)",
@@ -376,7 +344,7 @@ const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
 };
 
 const Divider: React.FC = () => (
-  <div className="w-px h-4 shrink-0" style={{ backgroundColor: "var(--vsc-panel-border, #2d2d2d)" }} />
+  <span className="mx-0.5 block w-px h-5 shrink-0 self-center" aria-hidden="true" style={{ backgroundColor: "var(--vsc-panel-border, #2d2d2d)" }} />
 );
 
 const Sep: React.FC = () => (

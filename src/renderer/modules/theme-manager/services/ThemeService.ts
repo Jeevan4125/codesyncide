@@ -117,6 +117,10 @@ class ThemeServiceImpl {
     return ThemeRegistry.getIconTheme(this.iconThemeId) ?? getDefaultIconTheme();
   }
 
+  getEffectiveIconThemeId(): IconThemeId {
+    return this.previewIconThemeId ?? this.iconThemeId;
+  }
+
   getCurrentProductIconTheme(): ProductIconTheme {
     return (
       ThemeRegistry.getProductIconTheme(this.productIconThemeId) ??
@@ -148,7 +152,7 @@ class ThemeServiceImpl {
 
   previewIconTheme(id: IconThemeId): void {
     const theme = ThemeRegistry.getIconTheme(id);
-    if (!theme) return;
+    if (!theme || this.getEffectiveIconThemeId() === id) return;
     this.previewIconThemeId = id;
     this.emitChange();
   }
@@ -180,6 +184,7 @@ class ThemeServiceImpl {
   async setIconTheme(id: IconThemeId): Promise<void> {
     const theme = ThemeRegistry.getIconTheme(id);
     if (!theme) return;
+    if (this.iconThemeId === id && this.previewIconThemeId === null) return;
     this.iconThemeId = id;
     this.previewIconThemeId = null;
     this.pushRecentIconTheme(id);

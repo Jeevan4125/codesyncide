@@ -1,6 +1,7 @@
 // src/renderer/components/hub/snapshots/CreateSnapshotModal.tsx
 
 import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import type { FormEvent } from 'react';
 import { useTaskStore } from '../../../store/taskStore';
 import { X, Plus, Tag as TagIcon } from 'lucide-react';
 
@@ -41,7 +42,7 @@ const CreateSnapshotModal: React.FC<CreateSnapshotModalProps> = ({
     }, 100);
   }, []);
 
-  const handleSubmit = useCallback((e: React.FormEvent) => {
+  const handleSubmit = useCallback((e: FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
       // Show error if name is empty

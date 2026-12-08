@@ -58,19 +58,41 @@ export const formatRoom = (room, participants = []) => {
 };
 
 export const formatMessage = (message) => {
+  const isDeleted = Boolean(message.deleted_at);
+  let attachment;
+  if (message.message_type === 'attachment' && !isDeleted) {
+    try {
+      const parsed = JSON.parse(message.content);
+      if (parsed && typeof parsed.id === 'string') attachment = parsed;
+    } catch (error) {
+      console.error("Could not parse persisted chat attachment metadata:", error);
+    }
+  }
   return {
     id: message.id,
     roomId: message.room_id,
     userId: message.user_id,
     guestId: message.guest_id,
     username: message.username,
-    content: message.content,
+    content: isDeleted
+      ? 'This message was deleted'
+      : attachment?.caption || attachment?.originalName || message.content,
     messageType: message.message_type || 'chat',
     isPinned: message.is_pinned === true || message.is_pinned === 1,
     parentId: message.parent_id,
+    isEdited: message.is_edited === true || message.is_edited === 1,
+    isDeleted,
+    attachment,
     createdAt: message.created_at,
     updatedAt: message.updated_at,
-    reactions: message.reactions || [],
+    reactions: (message.reactions || []).map((reaction) => ({
+      id: reaction.id,
+      userId: reaction.user_id ?? reaction.userId ?? null,
+      guestId: reaction.guest_id ?? reaction.guestId ?? null,
+      username: reaction.username || "Member",
+      reaction: reaction.reaction,
+      createdAt: reaction.created_at ?? reaction.createdAt,
+    })),
     replies: message.replies || [],
   };
 };

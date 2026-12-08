@@ -3,9 +3,10 @@ import ShortcutSearch, { ShortcutSortMode, ShortcutFilterMode } from "./Shortcut
 import ShortcutTable from "./ShortcutTable";
 import ShortcutRecorderModal from "./ShortcutRecorderModal";
 import { useShortcuts } from "../store/useShortcuts";
-import { ResolvedShortcut } from "../services/ShortcutRegistry";
+import { ResolvedShortcut, ShortcutRegistry } from "../services/ShortcutRegistry";
 import { ShortcutStorage } from "../services/ShortcutStorage";
 import { formatKeybinding } from "../services/ShortcutResolver";
+import ShortcutConflictDialog from "./ShortcutConflictDialog";
 
 interface KeyboardShortcutsEditorProps {
   onOpenJson: () => void;
@@ -28,6 +29,10 @@ const KeyboardShortcutsEditor: React.FC<KeyboardShortcutsEditorProps> = ({
   const [sortMode, setSortMode] = useState<ShortcutSortMode>("command-asc");
   const [filterMode, setFilterMode] = useState<ShortcutFilterMode>("all");
   const [editingTarget, setEditingTarget] = useState<ResolvedShortcut | null>(null);
+  const [pendingConflict, setPendingConflict] = useState<{
+    chord: string;
+    conflicts: ResolvedShortcut[];
+  } | null>(null);
 
   const filtered = useMemo(() => {
     let list = shortcuts;
@@ -54,12 +59,11 @@ const KeyboardShortcutsEditor: React.FC<KeyboardShortcutsEditorProps> = ({
     } else if (filterMode === "unbound") {
       list = list.filter((s) => !s.keybinding);
     } else if (filterMode === "conflicts") {
-      const counts = new Map<string, number>();
-      for (const s of shortcuts) {
-        if (!s.keybinding) continue;
-        counts.set(s.keybinding, (counts.get(s.keybinding) ?? 0) + 1);
-      }
-      list = list.filter((s) => s.keybinding && (counts.get(s.keybinding) ?? 0) > 1);
+      list = list.filter(
+        (shortcut) =>
+          shortcut.keybinding !== null &&
+          ShortcutRegistry.findByKeybinding(shortcut.keybinding, shortcut.id).length > 0,
+      );
     }
 
     const sorted = [...list];
@@ -84,8 +88,23 @@ const KeyboardShortcutsEditor: React.FC<KeyboardShortcutsEditorProps> = ({
 
   const handleSave = (chord: string) => {
     if (editingTarget) {
+      const conflicts = ShortcutRegistry.findByKeybinding(chord, editingTarget.id);
+      if (conflicts.length > 0) {
+        setPendingConflict({ chord, conflicts });
+        return;
+      }
       ShortcutStorage.setKeybinding(editingTarget.id, chord, editingTarget.when);
     }
+    setEditingTarget(null);
+  };
+
+  const handleReplaceConflicts = () => {
+    if (!pendingConflict || !editingTarget) return;
+    pendingConflict.conflicts.forEach((conflict) =>
+      ShortcutStorage.removeKeybinding(conflict.id),
+    );
+    ShortcutStorage.setKeybinding(editingTarget.id, pendingConflict.chord, editingTarget.when);
+    setPendingConflict(null);
     setEditingTarget(null);
   };
 
@@ -124,6 +143,13 @@ const KeyboardShortcutsEditor: React.FC<KeyboardShortcutsEditorProps> = ({
           target={editingTarget}
           onCancel={() => setEditingTarget(null)}
           onSave={handleSave}
+        />
+      )}
+      {pendingConflict && (
+        <ShortcutConflictDialog
+          conflicts={pendingConflict.conflicts}
+          onClose={() => setPendingConflict(null)}
+          onReplace={handleReplaceConflicts}
         />
       )}
     </div>

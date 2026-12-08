@@ -34,8 +34,18 @@ import {
   X,
 } from "lucide-react";
 import { getFileIcon as getFileIconFromMap, getFolderIcon } from "../../utils/fileIcons";
-// ===== ADDED: Workspace store imports =====
+import { useIconThemeId } from "../../modules/theme-manager";
+// ===== ADDED: Workspace & Git store imports =====
 import { useWorkspaceStore } from "../../store/workspaceStore";
+import { useGitStore } from "../../store/gitStore";
+import {
+  buildGitDecorationMap,
+  getGitDecorationForItem,
+  injectDeletedGitNodes,
+  normalizePath,
+  type GitDecoration,
+} from "../../utils/gitDecorationHelper";
+import { FileCode2, Minus, RotateCcw } from "lucide-react";
 
 export interface FileItem {
   id: string;
@@ -273,35 +283,8 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
   workspaceRootPath = null, // ===== ADDED: new prop =====
 }) => {
   // ===== ADDED: Workspace store hooks =====
-  const { setWorkspace, workspacePath } = useWorkspaceStore();
-
-  // ===== ADDED: Sync workspace when files change =====
-  useEffect(() => {
-    // If we have a workspaceRootPath from parent, use that
-    if (workspaceRootPath) {
-      console.log('[FileExplorer] Setting workspace from prop:', workspaceRootPath);
-      setWorkspace(workspaceRootPath);
-      return;
-    }
-
-    // Otherwise try to detect from files
-    if (files.length > 0) {
-      // Try to get the workspace path from the first file's path
-      const firstFile = files[0];
-      if (firstFile.path) {
-        // The workspace is the parent directory of the first file
-        const pathParts = firstFile.path.split(/[\\/]/);
-        pathParts.pop(); // Remove the file name
-        const detectedPath = pathParts.join('/');
-        console.log('[FileExplorer] Detected workspace from files:', detectedPath);
-        setWorkspace(detectedPath);
-      } else if (firstFile.type === 'folder') {
-        // If the first item is a folder, that's the workspace
-        console.log('[FileExplorer] First item is folder, using as workspace');
-        // We don't have the full path here, so we rely on the parent
-      }
-    }
-  }, [files, setWorkspace, workspaceRootPath]);
+  const { workspacePath } = useWorkspaceStore();
+  const iconThemeId = useIconThemeId();
 
   // --- FIX: support both controlled (parent-owned) and uncontrolled
   // (internal) expanded-folder state. Previously this component ALWAYS
@@ -347,6 +330,32 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
   // --- sort state ---
   const [sortOrder, setSortOrder] = useState<"asc" | "desc" | null>(null);
 
+  // ===== GIT DECORATION INTEGRATION =====
+  const gitStatus = useGitStore((state) => state.status);
+  const currentWorkspacePath = workspacePath || workspaceRootPath;
+
+  const gitDecorationMap = useMemo(() => {
+    return buildGitDecorationMap(gitStatus, currentWorkspacePath);
+  }, [gitStatus, currentWorkspacePath]);
+
+  // Refresh Git status on mount or workspace change
+  useEffect(() => {
+    if (currentWorkspacePath) {
+      void useGitStore.getState().refresh(currentWorkspacePath);
+    }
+  }, [currentWorkspacePath]);
+
+  // Auto-refresh Git status on window focus
+  useEffect(() => {
+    const handleFocus = () => {
+      if (currentWorkspacePath) {
+        void useGitStore.getState().refresh(currentWorkspacePath);
+      }
+    };
+    window.addEventListener("focus", handleFocus);
+    return () => window.removeEventListener("focus", handleFocus);
+  }, [currentWorkspacePath]);
+
   // --- Ref to track trigger changes - FIX: prevent unwanted triggers ---
   const lastTriggerNewFile = useRef<number | undefined>(triggerNewFile);
   const lastTriggerNewFolder = useRef<number | undefined>(triggerNewFolder);
@@ -358,9 +367,10 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
   // re-sorting the entire tree after every state update triggered by your
   // create/delete flow, not the create/delete operation itself. ---
   const displayedFiles = useMemo(() => {
-    const filtered = searchQuery ? filterItems(files, searchQuery) : files;
+    const withDeleted = injectDeletedGitNodes(files, gitStatus, currentWorkspacePath);
+    const filtered = searchQuery ? filterItems(withDeleted, searchQuery) : withDeleted;
     return sortItems(filtered, sortOrder);
-  }, [files, searchQuery, sortOrder]);
+  }, [files, searchQuery, sortOrder, gitStatus, currentWorkspacePath]);
 
   const toggleFolder = useCallback((folderId: string) => {
     if (isControlled) {
@@ -382,7 +392,7 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
     }
   }, [files, onFolderToggle, isControlled, onToggleFolderProp]);
 
-  const getFileIcon = (fileName: string) => getFileIconFromMap(fileName);
+  const getFileIcon = (fileName: string) => getFileIconFromMap(fileName, iconThemeId);
 
   // ===== NEW: Tooltip show/hide helpers. Shown after a short delay (VS
   // Code-style hover delay) so it doesn't flash while quickly scanning the
@@ -684,6 +694,92 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
     const isFile = item.type === "file";
     const items: ContextMenuItem[] = [];
 
+    // ===== GIT ACTIONS SECTION =====
+    const currentStatus = useGitStore.getState().status;
+    const git = window.electronAPI?.git;
+
+    if (currentStatus?.isRepository && currentWorkspacePath && git) {
+      const decoration = getGitDecorationForItem(item, gitDecorationMap, currentStatus.repositoryRoot || currentWorkspacePath);
+
+      if (decoration && !decoration.isFolder && decoration.gitFile) {
+        const gitFile = decoration.gitFile;
+        const isStaged = gitFile.staged;
+        const isUntracked = gitFile.untracked;
+        const isConflicted = currentStatus.conflicts?.includes(gitFile.path);
+
+        items.push({
+          id: "git-open-changes",
+          label: "Open Changes",
+          icon: <FileCode2 size={14} />,
+          onClick: async () => {
+            const result = await git.diff(currentWorkspacePath, gitFile.path, isStaged);
+            if (result.success) {
+              onOpenDiff?.(
+                gitFile.path,
+                gitFile.path.split(/[\\/]/).pop() || gitFile.path,
+                result.oldContent || "",
+                result.newContent || "",
+                `Diff: ${gitFile.path}`
+              );
+            }
+          },
+        });
+
+        if (isConflicted) {
+          items.push({
+            id: "git-resolve-current",
+            label: "Accept Current Change",
+            onClick: async () => {
+              await git.resolveConflict(currentWorkspacePath, gitFile.path, "current");
+              void useGitStore.getState().refresh(currentWorkspacePath);
+            },
+          });
+          items.push({
+            id: "git-resolve-incoming",
+            label: "Accept Incoming Change",
+            onClick: async () => {
+              await git.resolveConflict(currentWorkspacePath, gitFile.path, "incoming");
+              void useGitStore.getState().refresh(currentWorkspacePath);
+            },
+          });
+        }
+
+        if (isStaged) {
+          items.push({
+            id: "git-unstage",
+            label: "Unstage Changes",
+            icon: <Minus size={14} />,
+            onClick: async () => {
+              await git.unstage(currentWorkspacePath, gitFile.path);
+              void useGitStore.getState().refresh(currentWorkspacePath);
+            },
+          });
+        } else {
+          items.push({
+            id: "git-stage",
+            label: "Stage Changes",
+            icon: <Plus size={14} />,
+            onClick: async () => {
+              await git.stage(currentWorkspacePath, [gitFile.path]);
+              void useGitStore.getState().refresh(currentWorkspacePath);
+            },
+          });
+        }
+
+        items.push({
+          id: "git-discard",
+          label: isUntracked ? "Delete Untracked File" : "Discard Changes",
+          icon: <RotateCcw size={14} />,
+          onClick: async () => {
+            await git.discard(currentWorkspacePath, gitFile.path, true);
+            void useGitStore.getState().refresh(currentWorkspacePath);
+          },
+        });
+
+        items.push({ id: "git-sep-top", separator: true });
+      }
+    }
+
     if (isFile) {
       items.push({
         id: "run",
@@ -913,7 +1009,7 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
             {renderInlineInputRow(
               level,
               item.type === "folder" ? (
-                getFolderIcon(item.name, isExpanded)
+                getFolderIcon(item.name, isExpanded, iconThemeId)
               ) : (
                 getFileIcon(item.name)
               ),
@@ -971,11 +1067,11 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
             }}
             onMouseEnter={(e) => {
               setHoveredItem(item.id);
-              // ===== NEW: custom rounded tooltip instead of native `title` =====
-              showTooltipFor(
-                e.currentTarget,
-                item.type === "folder" ? `Folder: ${item.name}` : `File: ${item.name}`,
-              );
+              const gitDecoration = getGitDecorationForItem(item, gitDecorationMap, gitStatus?.repositoryRoot || currentWorkspacePath);
+              const tooltipText = gitDecoration
+                ? `${item.type === "folder" ? "Folder" : "File"}: ${item.name} (${gitDecoration.label})`
+                : item.type === "folder" ? `Folder: ${item.name}` : `File: ${item.name}`;
+              showTooltipFor(e.currentTarget, tooltipText);
             }}
             onMouseLeave={() => {
               setHoveredItem(null);
@@ -1042,34 +1138,76 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
             {/* File/folder icon */}
             <span className="flex-shrink-0 w-4 h-4 flex items-center justify-center relative z-10">
               {item.type === "folder" ? (
-                isExpanded ? (
-                  <Folder size={14} style={{ color: "var(--vsc-folder-open)" }} />
-                ) : (
-                  <Folder size={14} style={{ color: "var(--vsc-folder-closed)" }} />
-                )
+                getFolderIcon(item.name, isExpanded, iconThemeId)
               ) : (
                 getFileIcon(item.name)
               )}
             </span>
 
             {/* File/folder name */}
-            <span
-              className="text-xs truncate relative z-10"
-              style={{
-                color: isSelected ? "var(--vsc-menu-selection-foreground)" : "var(--vsc-foreground)",
-              }}
-            >
-              {searchQuery && item.name.toLowerCase().includes(searchQuery.toLowerCase()) ? (
-                <span dangerouslySetInnerHTML={{
-                  __html: item.name.replace(
-                    new RegExp(searchQuery, 'gi'),
-                    (match) => `<mark style="background-color:var(--vsc-quick-input-list-focus-background);color:var(--vsc-foreground);padding:0 2px;border-radius:2px;">${match}</mark>`
-                  )
-                }} />
-              ) : (
-                item.name
-              )}
-            </span>
+            {(() => {
+              const gitDecoration = getGitDecorationForItem(item, gitDecorationMap, gitStatus?.repositoryRoot || currentWorkspacePath);
+
+              return (
+                <>
+                  <span
+                    className="text-xs truncate relative z-10 flex-1 min-w-0"
+                    style={{
+                      color: isSelected
+                        ? "var(--vsc-menu-selection-foreground)"
+                        : gitDecoration
+                          ? gitDecoration.color
+                          : "var(--vsc-foreground)",
+                    }}
+                  >
+                    {searchQuery && item.name.toLowerCase().includes(searchQuery.toLowerCase()) ? (
+                      <span dangerouslySetInnerHTML={{
+                        __html: item.name.replace(
+                          new RegExp(searchQuery, 'gi'),
+                          (match) => `<mark style="background-color:var(--vsc-quick-input-list-focus-background);color:var(--vsc-foreground);padding:0 2px;border-radius:2px;">${match}</mark>`
+                        )
+                      }} />
+                    ) : (
+                      item.name
+                    )}
+                  </span>
+
+                  {/* Git Status Badge Decoration - VS Code Style */}
+                  {gitDecoration && (
+                    <span
+                      className="font-mono text-[11px] font-semibold px-1 select-none flex-shrink-0 relative z-10 ml-1"
+                      style={{
+                        color: gitDecoration.color,
+                        opacity: gitDecoration.isFolder ? 0.75 : 1,
+                      }}
+                      title={gitDecoration.label}
+                      onClick={(e) => {
+                        if (!gitDecoration.isFolder && gitDecoration.gitFile && onOpenDiff && currentWorkspacePath) {
+                          e.stopPropagation();
+                          window.electronAPI?.git?.diff(
+                            currentWorkspacePath,
+                            gitDecoration.gitFile.path,
+                            gitDecoration.gitFile.staged
+                          ).then((res) => {
+                            if (res?.success) {
+                              onOpenDiff(
+                                gitDecoration.gitFile!.path,
+                                gitDecoration.gitFile!.path.split(/[\\/]/).pop() || gitDecoration.gitFile!.path,
+                                res.oldContent || '',
+                                res.newContent || '',
+                                `Diff: ${gitDecoration.gitFile!.path}`
+                              );
+                            }
+                          });
+                        }
+                      }}
+                    >
+                      {gitDecoration.code}
+                    </span>
+                  )}
+                </>
+              );
+            })()}
 
             {/* Unsaved-changes dot indicator — VS Code style.
                 Hidden on hover so it doesn't collide with the action icons,
@@ -1197,7 +1335,7 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
 
   return (
     <div
-      className="flex flex-col"
+      className="file-explorer flex flex-col"
       style={{
         height: "calc(100% - 8px)",
         minHeight: 0,
@@ -1228,6 +1366,7 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
         </span>
         <div className="flex items-center gap-0.5 flex-shrink-0">
           <button
+            type="button"
             className="p-1.5 rounded transition-colors duration-150"
             style={{
               backgroundColor: isSearchOpen ? "var(--vsc-input-background)" : "transparent",
@@ -1277,7 +1416,9 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
             onMouseLeave={(e) => {
               e.currentTarget.style.backgroundColor = "transparent";
             }}
-            onClick={() => {
+            onClick={(event) => {
+              event.stopPropagation();
+              setMenuState(null);
               if (files.length === 0 && emptyStateAction) {
                 emptyStateAction();
                 return;
@@ -1289,6 +1430,7 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
             <Plus size={14} />
           </button>
           <button
+            type="button"
             className="p-1.5 rounded transition-colors duration-150"
             style={{ color: "var(--vsc-description-foreground)" }}
             onMouseEnter={(e) => {
@@ -1297,7 +1439,9 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
             onMouseLeave={(e) => {
               e.currentTarget.style.backgroundColor = "transparent";
             }}
-            onClick={() => {
+            onClick={(event) => {
+              event.stopPropagation();
+              setMenuState(null);
               if (files.length === 0 && emptyStateAction) {
                 emptyStateAction();
                 return;
@@ -1454,7 +1598,7 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
 
       {/* File tree with VS Code styling */}
       <div
-        className="flex-1 overflow-y-auto py-1 px-1"
+        className="file-explorer-tree-scroll flex-1 overflow-y-auto py-1 px-1"
         style={{
           outline: dropTargetId === "root" ? "1px solid var(--vsc-quick-input-list-focus-background)" : "none",
           outlineOffset: "-1px",
@@ -1521,7 +1665,7 @@ const FileExplorer: React.FC<FileExplorerProps> = ({
           monaco={activeMonaco ?? null}
           activeFile={activeFileInfo ?? null}
           defaultCollapsed={true}
-        /> 
+        />
       )}
       {showTimeline && (
         <Timeline

@@ -1,6 +1,7 @@
 // src/modules/ai-assistant/components/ChatInput.tsx
 
 import React, { useState, useRef, useEffect } from "react";
+import type { FormEvent } from "react";
 import { Send, Square, Code } from "lucide-react";
 
 interface ChatInputProps {
@@ -33,7 +34,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     }
   }, [message]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = (e: FormEvent) => {
   e.preventDefault();
 
   const text = message.trim();

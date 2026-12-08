@@ -3,10 +3,12 @@
 import React, { useState, useEffect } from 'react';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { useNotificationStore } from '../../store/notificationStore';
+import { useGitStore } from '../../store/gitStore';
 
 const ProjectStatus: React.FC = () => {
   const { workspacePath } = useWorkspaceStore();
   const { notifications } = useNotificationStore();
+  const repositoryStatus = useGitStore((state) => state.status);
 
   const [gitStatus, setGitStatus] = useState<'clean' | 'dirty' | 'unknown'>('unknown');
   const [buildStatus, setBuildStatus] = useState<'passing' | 'failing' | 'unknown'>('unknown');
@@ -30,26 +32,17 @@ const ProjectStatus: React.FC = () => {
     setHasTasks(false);
   }, [notifications]);
 
-  // Check git status (simulated - can be extended with real git integration)
   useEffect(() => {
-    // Try to get git status via electronAPI
-    const checkGitStatus = async () => {
-      try {
-        const api = window.electronAPI;
-        if (api && workspacePath) {
-          
-        }
-      } catch {
-        setGitStatus('unknown');
-      }
-    };
-
-    if (workspacePath) {
-      checkGitStatus();
-    } else {
+    if (!workspacePath) {
       setGitStatus('unknown');
+      return;
     }
-  }, [workspacePath]);
+    if (!repositoryStatus?.isRepository) {
+      setGitStatus('unknown');
+      return;
+    }
+    setGitStatus(repositoryStatus.changesCount ? 'dirty' : 'clean');
+  }, [workspacePath, repositoryStatus]);
 
   const getStatusIcon = (status: 'clean' | 'dirty' | 'unknown' | 'passing' | 'failing') => {
     switch (status) {

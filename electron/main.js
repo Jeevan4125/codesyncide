@@ -6,6 +6,9 @@ const {
   shell,
   clipboard,
   globalShortcut,
+  screen,
+  protocol,
+  session,
 } = require('electron');
 const Store = require('electron-store');
 const path = require('path');
@@ -16,6 +19,17 @@ const http = require('http');
 const url = require('url');
 const os = require('os');
 const pty = require('node-pty');
+const { GitService } = require('./gitService');
+const { AndroidDevService } = require('./androidDevService');
+const { registerAndroidIpcHandlers } = require('./androidIpcHandlers');
+const { FlutterDevService } = require('./flutterDevService');
+const { ScrcpyService } = require('./scrcpyService');
+const { ApiTrafficService } = require('./apiTrafficService');
+const { ExtensionService, normalizeRegistryUrl } = require('./extensions/extensionService');
+const { NativeExtensionHost, validateNativeExtensionId } = require('./extensions/nativeExtensionHost');
+const { ExtensionCliBridge } = require('./extensions/extensionCliBridge');
+
+NativeExtensionHost.registerScheme(protocol);
 
 console.log('Main process starting...');
 
@@ -27,10 +41,18 @@ const store = new Store({
 const recentStore = new Store({
   name: 'recent-files',
 });
+const extensionStore = new Store({
+  name: 'extensions',
+});
+const extensionService = new ExtensionService({ app, store: extensionStore });
 
 let mainWindow = null;
+let githubOAuthListenerCount = 0;
+const pendingGitHubOAuthResults = [];
 const childWindows = new Set();
 let ipcHandlersRegistered = false;
+let extensionIpcHandlersRegistered = false;
+let gitIpcHandlersRegistered = false;
 let globalShortcutsRegistered = false;
 let staticPreviewServer = null;
 
@@ -39,11 +61,207 @@ let staticPreviewServer = null;
 // ============================================================
 const { SnapshotManager } = require('./snapshotManager');
 const snapshotManager = new SnapshotManager();
+const gitService = new GitService();
+const androidDevService = new AndroidDevService({
+  paths: store.get('androidToolPaths', {}),
+});
+const flutterDevService = new FlutterDevService({
+  flutterPath: store.get('flutterSdkPath', null),
+  androidDevService,
+});
+const scrcpyService = new ScrcpyService({
+  scrcpyPath: store.get('scrcpyPath', null),
+  androidDevService,
+});
+const apiTrafficService = new ApiTrafficService();
+const flutterRunWindows = new Map();
+const pendingFlutterEvents = new Map();
+const logcatWindows = new Map();
+const sdkInstallWindows = new Map();
+const scrcpyWindows = new Map();
+const androidToolWindows = new Set();
+
+function sendFlutterEvent(event) {
+  const contents = flutterRunWindows.get(event.id);
+  if (contents && !contents.isDestroyed()) {
+    contents.send('flutter:event', event);
+    if (event.type === 'status' && event.command === 'run' && ['stopped', 'failed'].includes(event.status)) {
+      flutterRunWindows.delete(event.id);
+    }
+    return;
+  }
+  const pending = pendingFlutterEvents.get(event.id) || [];
+  pending.push(event);
+  pendingFlutterEvents.set(event.id, pending);
+}
+
+flutterDevService.onEvent(sendFlutterEvent);
+
+androidDevService.on('logcatData', ({ serial, data }) => {
+  const contents = logcatWindows.get(serial);
+  if (contents && !contents.isDestroyed()) contents.send('android:logcat-data', { serial, data });
+});
+androidDevService.on('logcatError', ({ serial, error }) => {
+  const contents = logcatWindows.get(serial);
+  if (contents && !contents.isDestroyed()) contents.send('android:logcat-error', { serial, error });
+});
+androidDevService.on('sdkInstall', (event) => {
+  const contents = sdkInstallWindows.get(event.packageId);
+  if (contents && !contents.isDestroyed()) contents.send('android:sdk-install-event', event);
+  if (event.type === 'status' && ['complete', 'failed'].includes(event.status)) {
+    sdkInstallWindows.delete(event.packageId);
+  }
+});
+androidDevService.on('processError', ({ avdName, error }) => {
+  for (const contents of androidToolWindows) {
+    if (!contents.isDestroyed()) contents.send('android:process-error', { avdName, error });
+  }
+});
+androidDevService.on('emulatorStarted', ({ avdName, pid }) => {
+  if (process.platform !== 'win32') return;
+  void runAndroidWindowHost('hide', pid, avdName).catch((error) => {
+    console.error(`[Android Emulator] Unable to hide standalone window for "${avdName}":`, error);
+    for (const contents of androidToolWindows) {
+      if (!contents.isDestroyed()) {
+        contents.send('android:process-error', {
+          avdName,
+          error: `The emulator started, but CodeSync could not hide its separate window before embedding: ${error.message}`,
+        });
+      }
+    }
+  });
+});
+androidDevService.on('emulatorExit', ({ avdName, code }) => {
+  if (code === 0 || code === null) return;
+  for (const contents of androidToolWindows) {
+    if (!contents.isDestroyed()) {
+      contents.send('android:process-error', {
+        avdName,
+        error: `The Android Emulator process exited with code ${code}. Check the SDK components and hardware acceleration.`,
+      });
+    }
+  }
+});
+
+scrcpyService.on('event', (event) => {
+  const contents = scrcpyWindows.get(event.serial);
+  if (contents && !contents.isDestroyed()) contents.send('scrcpy:event', event);
+  if (event.type === 'status' && ['stopped', 'failed'].includes(event.status)) {
+    scrcpyWindows.delete(event.serial);
+  }
+});
+
+function getAndroidCallerWindow(event) {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed()) throw new Error('Android development tools are unavailable for this window.');
+  if (!androidToolWindows.has(win.webContents)) {
+    androidToolWindows.add(win.webContents);
+    win.webContents.once('destroyed', () => {
+      androidToolWindows.delete(win.webContents);
+      for (const [serial, contents] of scrcpyWindows) {
+        if (contents !== win.webContents) continue;
+        scrcpyWindows.delete(serial);
+        void scrcpyService.stopMirror(serial).catch((error) => {
+          console.error(`[scrcpy] Failed to stop mirror for ${serial} after its window closed:`, error);
+        });
+      }
+      for (const [serial, contents] of logcatWindows) {
+        if (contents !== win.webContents) continue;
+        logcatWindows.delete(serial);
+        androidDevService.stopLogcat(serial);
+      }
+    });
+  }
+  return win;
+}
+
+function getAndroidSdkInfo() {
+  return {
+    ...androidDevService.getSdkInfo(),
+    windowEmbeddingAvailable: process.platform === 'win32',
+  };
+}
+
+function runAndroidWindowHost(action, processId, avdName, options = {}, windowTitle = '') {
+  if (process.platform !== 'win32') {
+    return Promise.reject(new Error('Embedding an emulator window is supported only on Windows. The emulator remains available in its own window on this platform.'));
+  }
+  if (!Number.isInteger(processId) || processId <= 0) {
+    return Promise.reject(new Error('A running CodeSync emulator process is required.'));
+  }
+  const scriptPath = app.isPackaged
+    ? path.join(process.resourcesPath, 'androidWindowHost.ps1')
+    : path.join(__dirname, 'androidWindowHost.ps1');
+  const args = [
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    scriptPath,
+    '-Action',
+    action,
+    '-ProcessId',
+    String(processId),
+  ];
+  if (avdName) args.push('-AvdName', avdName);
+  if (windowTitle) args.push('-WindowTitle', windowTitle);
+  for (const [key, value] of Object.entries(options)) args.push(`-${key}`, String(value));
+  return new Promise((resolve, reject) => {
+    const child = spawn('powershell.exe', args, {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const stdout = [];
+    const stderr = [];
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error('Native emulator window operation timed out.'));
+    }, 35000);
+    child.stdout.on('data', (chunk) => stdout.push(chunk));
+    child.stderr.on('data', (chunk) => stderr.push(chunk));
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve(Buffer.concat(stdout).toString('utf8').trim());
+      else reject(new Error(Buffer.concat(stderr).toString('utf8').trim() || `Native window helper exited with code ${code}.`));
+    });
+  });
+}
 
 // ============================================================
 // TERMINAL PROCESS MANAGEMENT
 // ============================================================
 const terminalProcesses = new Map();
+const extensionHost = new NativeExtensionHost({
+  app,
+  BrowserWindow,
+  protocol,
+  session,
+  ipcMain,
+  extensionService,
+  getMainWindow: () => mainWindow,
+  services: {
+    dialog,
+    getWorkspacePath,
+    createTerminal: createTerminalProcess,
+    terminalProcesses,
+    git: gitService,
+  },
+});
+const extensionCliBridge = new ExtensionCliBridge({
+  app,
+  extensionService,
+  extensionHost,
+  setRegistry: (registryUrl) => {
+    const validatedUrl = normalizeRegistryUrl(registryUrl);
+    extensionStore.set('registryUrl', validatedUrl);
+    return { registryUrl: validatedUrl };
+  },
+});
 
 function getWorkspacePath() {
   try {
@@ -280,11 +498,26 @@ async function serveStaticDirectory(directory) {
 }
 
 function createTerminalProcess(terminalId, options = {}) {
+  const existingTerminal = terminalProcesses.get(terminalId);
+  if (existingTerminal && existingTerminal.status !== 'exited' &&
+      existingTerminal.process && !existingTerminal.process.destroyed) {
+    return {
+      success: true,
+      pid: existingTerminal.pid,
+      cwd: existingTerminal.cwd,
+    };
+  }
+  if (existingTerminal) {
+    terminalProcesses.delete(terminalId);
+  }
+
   const profile = options.profile || 'pwsh';
   const shell = getShell(profile);
   const args = getShellArgs(profile);
   
-  let cwd = options.cwd || getDefaultCwd();
+  let cwd = options.cwd || (options.workspacePath === null
+    ? require('os').homedir()
+    : options.workspacePath || getDefaultCwd());
   
   try {
     const fsSync = require('fs');
@@ -320,6 +553,7 @@ function createTerminalProcess(terminalId, options = {}) {
     });
 
     ptyProcess.onData((data) => {
+      if (terminalProcesses.get(terminalId)?.process !== ptyProcess) return;
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('terminal:data', terminalId, data);
       }
@@ -328,10 +562,9 @@ function createTerminalProcess(terminalId, options = {}) {
     ptyProcess.onExit(({ exitCode }) => {
       console.log(`[Terminal] Process exited for ${terminalId} with code ${exitCode}`);
       const proc = terminalProcesses.get(terminalId);
-      if (proc) {
-        proc.exitCode = exitCode;
-        proc.status = 'exited';
-      }
+      if (!proc || proc.process !== ptyProcess) return;
+      proc.exitCode = exitCode;
+      proc.status = 'exited';
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('terminal:exit', terminalId, exitCode);
       }
@@ -418,6 +651,8 @@ if (!gotSingleInstanceLock) {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
+    } else {
+      createWindow();
     }
 
     const deepLinkUrl = argv.find((arg) => arg.startsWith('codesync://'));
@@ -430,6 +665,7 @@ if (!gotSingleInstanceLock) {
 function createWindow(options = {}) {
   const { isChildWindow = false, folderPathToOpen = null, isNewWindow = false } = options;
   console.log('Creating window...', options);
+  ensureIpcHandlersRegistered();
 
   const win = new BrowserWindow({
     width: 1400,
@@ -454,22 +690,16 @@ function createWindow(options = {}) {
     childWindows.add(win);
   } else {
     mainWindow = win;
-  }
-
-  // Register IPC before loading the renderer so preload calls cannot race
-  // handler registration during startup.
-  if (!ipcHandlersRegistered) {
-    registerIpcHandlers();
-    registerTerminalHandlers();
-    ipcHandlersRegistered = true;
+    githubOAuthListenerCount = 0;
   }
 
   const isDev = process.env.NODE_ENV === 'development';
   console.log('Is dev mode?', isDev);
 
   if (isDev) {
-    console.log('Loading from Vite dev server: http://localhost:5173');
-    win.loadURL('http://localhost:5173');
+    const devServerUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5174';
+    console.log(`Loading from Vite dev server: ${devServerUrl}`);
+    win.loadURL(devServerUrl);
     win.webContents.openDevTools();
   } else {
     const indexPath = path.join(__dirname, '../dist/index.html');
@@ -523,6 +753,8 @@ function createWindow(options = {}) {
       childWindows.delete(win);
     } else if (mainWindow === win) {
       mainWindow = null;
+      githubOAuthListenerCount = 0;
+      if (childWindows.size === 0) void extensionHost.dispose();
     }
   });
 
@@ -590,16 +822,25 @@ function registerGlobalShortcuts() {
 // FILESYSTEM HELPERS
 // ===========================
 const IGNORED_DIR_NAMES = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.cache']);
+const MAX_TREE_NODES = 3000;
+const MAX_TREE_DEPTH = 32;
 
 function makeNodeId(fullPath) {
   return crypto.createHash('md5').update(fullPath).digest('hex');
 }
 
-async function buildTree(targetPath) {
-  const stat = await fs.stat(targetPath);
+async function buildTree(targetPath, state = { nodes: 0, truncated: false }, depth = 0) {
+  if (state.nodes >= MAX_TREE_NODES) {
+    state.truncated = true;
+    return null;
+  }
+  state.nodes += 1;
   const name = path.basename(targetPath);
 
-  if (!stat.isDirectory()) {
+  let entries;
+  try {
+    entries = await fs.readdir(targetPath, { withFileTypes: true });
+  } catch {
     return {
       id: makeNodeId(targetPath),
       name,
@@ -608,20 +849,29 @@ async function buildTree(targetPath) {
     };
   }
 
-  const entries = await fs.readdir(targetPath, { withFileTypes: true });
-
   const children = [];
   for (const entry of entries) {
     if (entry.name.startsWith('.') && entry.name !== '.env') continue;
     if (IGNORED_DIR_NAMES.has(entry.name)) continue;
+    if (state.nodes >= MAX_TREE_NODES) {
+      state.truncated = true;
+      break;
+    }
 
     const childPath = path.join(targetPath, entry.name);
-    try {
-      const childNode = await buildTree(childPath);
-      children.push(childNode);
-    } catch (err) {
-      console.warn('Skipping unreadable entry:', childPath, err.message);
+    if (entry.isDirectory() && depth < MAX_TREE_DEPTH) {
+      const childNode = await buildTree(childPath, state, depth + 1);
+      if (childNode) children.push(childNode);
+    } else if (entry.isFile()) {
+      state.nodes += 1;
+      children.push({
+        id: makeNodeId(childPath),
+        name: entry.name,
+        type: 'file',
+        path: childPath,
+      });
     }
+    if (state.nodes % 250 === 0) await new Promise((resolve) => setImmediate(resolve));
   }
 
   children.sort((a, b) => {
@@ -1185,10 +1435,335 @@ function registerTerminalHandlers() {
 }
 
 // ===========================
+// CONTROLLED GIT IPC HANDLERS
+// ===========================
+function registerGitIpcHandlers() {
+  if (gitIpcHandlersRegistered) return;
+  const gitOperations = {
+    status: (workspacePath) => gitService.status(workspacePath),
+    initialize: (workspacePath) => gitService.initialize(workspacePath),
+    stage: (workspacePath, files) => gitService.stage(workspacePath, files),
+    stageAll: (workspacePath) => gitService.stageAll(workspacePath),
+    unstage: (workspacePath, file) => gitService.unstage(workspacePath, file),
+    unstageAll: (workspacePath) => gitService.unstageAll(workspacePath),
+    discard: (workspacePath, file, confirmed) => gitService.discard(workspacePath, file, confirmed),
+    resolveConflict: (workspacePath, file, choice) => gitService.resolveConflict(workspacePath, file, choice),
+    diff: (workspacePath, file, staged) => gitService.diff(workspacePath, file, staged),
+    commit: (workspacePath, message) => gitService.commit(workspacePath, message),
+    commitAll: (workspacePath, message) => gitService.commitAll(workspacePath, message),
+    branches: (workspacePath) => gitService.branches(workspacePath),
+    createBranch: (workspacePath, name) => gitService.createBranch(workspacePath, name),
+    renameBranch: (workspacePath, oldName, newName) => gitService.renameBranch(workspacePath, oldName, newName),
+    switchBranch: (workspacePath, name, confirmed) => gitService.switchBranch(workspacePath, name, confirmed),
+    deleteBranch: (workspacePath, name, force) => gitService.deleteBranch(workspacePath, name, force),
+    remotes: async (workspacePath) => ({ success: true, remotes: await gitService.getRemotes(await gitService.requireRepository(workspacePath)) }),
+    addRemote: (workspacePath, name, url) => gitService.addRemote(workspacePath, name, url),
+    removeRemote: (workspacePath, name) => gitService.removeRemote(workspacePath, name),
+    renameRemote: (workspacePath, oldName, newName) => gitService.renameRemote(workspacePath, oldName, newName),
+    setRemoteUrl: (workspacePath, name, url) => gitService.setRemoteUrl(workspacePath, name, url),
+    fetch: (workspacePath, remote) => gitService.fetch(workspacePath, remote),
+    pull: (workspacePath, options) => gitService.pull(workspacePath, options),
+    push: (workspacePath, remote) => gitService.push(workspacePath, remote),
+    sync: (workspacePath, options) => gitService.sync(workspacePath, options),
+    history: (workspacePath, limit) => gitService.history(workspacePath, limit),
+    commitDetails: (workspacePath, hash) => gitService.commitDetails(workspacePath, hash),
+    fileHistory: (workspacePath, file, limit) => gitService.fileHistory(workspacePath, file, limit),
+    commitFileDiff: (workspacePath, hash, file) => gitService.commitFileDiff(workspacePath, hash, file),
+    graph: (workspacePath, limit) => gitService.graph(workspacePath, limit),
+    blame: (workspacePath, file) => gitService.blame(workspacePath, file),
+  };
+
+  const normalizePathForCompare = (p) => {
+    if (!p) return '';
+    const resolved = path.resolve(p).replace(/\\/g, '/').replace(/\/$/, '');
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+
+  const getActiveGitWorkspace = (requestedPath) => {
+    const activePath = getWorkspacePath();
+    const reqNorm = requestedPath ? normalizePathForCompare(requestedPath) : null;
+    const actNorm = activePath ? normalizePathForCompare(activePath) : null;
+
+    if (requestedPath) {
+      if (actNorm && reqNorm && reqNorm !== actNorm && !reqNorm.startsWith(actNorm + '/')) {
+        console.warn(`[Git IPC] Requested path "${requestedPath}" differs from active workspace "${activePath}".`);
+      }
+      return path.resolve(requestedPath);
+    }
+    if (activePath) {
+      return path.resolve(activePath);
+    }
+    throw new Error('Open a workspace before using Source Control.');
+  };
+
+  for (const [operation, handler] of Object.entries(gitOperations)) {
+    ipcMain.handle(`git:${operation}`, async (_event, ...args) => {
+      try {
+        const [requestedPath, ...operationArgs] = args;
+        return await handler(getActiveGitWorkspace(requestedPath), ...operationArgs);
+      } catch (error) {
+        return { success: false, error: error.message || 'Git operation failed.' };
+      }
+    });
+  }
+  gitIpcHandlersRegistered = true;
+  console.log(`[Git] Registered ${Object.keys(gitOperations).length} Git IPC operations.`);
+}
+
+// ===========================
 // MAIN IPC HANDLERS
 // ===========================
 function registerIpcHandlers() {
   console.log('Registering IPC handlers...');
+
+  registerAndroidIpcHandlers({
+    ipcMain,
+    androidDevService,
+    getAndroidCallerWindow,
+    getAndroidSdkInfo,
+    store,
+    dialog,
+    logcatWindows,
+    sdkInstallWindows,
+  });
+  ipcMain.handle('android:attach-emulator', async (event, options) => {
+    const win = getAndroidCallerWindow(event);
+    const { avdName, bounds, visible = true } = options || {};
+    const processId = androidDevService.getEmulatorPid(avdName);
+    if (!processId) throw new Error('Start this AVD from CodeSync before embedding it.');
+    if (!bounds || !['x', 'y', 'width', 'height'].every((key) => Number.isInteger(bounds[key])) ||
+        bounds.width < 1 || bounds.height < 1) {
+      throw new TypeError('Valid emulator panel bounds are required.');
+    }
+    if (!visible) return runAndroidWindowHost('hide', processId, avdName);
+    const nativeHandle = win.getNativeWindowHandle();
+    const parentHandle = nativeHandle.length >= 8
+      ? nativeHandle.readBigUInt64LE(0).toString()
+      : String(nativeHandle.readUInt32LE(0));
+    const scaleFactor = screen.getDisplayMatching(win.getBounds()).scaleFactor;
+    await runAndroidWindowHost('attach', processId, avdName, {
+      ParentHandle: parentHandle,
+      X: Math.round(bounds.x * scaleFactor),
+      Y: Math.round(bounds.y * scaleFactor),
+      Width: Math.max(1, Math.round(bounds.width * scaleFactor)),
+      Height: Math.max(1, Math.round(bounds.height * scaleFactor)),
+    });
+    return { success: true };
+  });
+  ipcMain.handle('android:save-screenshot', async (event, serial, model) => {
+    const win = getAndroidCallerWindow(event);
+    if (typeof model !== 'string') throw new TypeError('Android device model must be a string.');
+    const safeModel = model.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 80) || 'android-device';
+    const result = await dialog.showSaveDialog(win, {
+      defaultPath: `${safeModel}-${new Date().toISOString().replace(/[:.]/g, '-')}.png`,
+      filters: [{ name: 'PNG image', extensions: ['png'] }],
+    });
+    if (result.canceled || !result.filePath) return { saved: false, path: null };
+    const image = await androidDevService.captureScreenshot(serial);
+    await fs.writeFile(result.filePath, image);
+    return { saved: true, path: result.filePath };
+  });
+
+  ipcMain.handle('scrcpy:get-info', (event) => {
+    getAndroidCallerWindow(event);
+    return scrcpyService.getInfo();
+  });
+  ipcMain.handle('scrcpy:set-path', (event, scrcpyPath) => {
+    getAndroidCallerWindow(event);
+    const info = scrcpyService.setScrcpyPath(scrcpyPath);
+    store.set('scrcpyPath', scrcpyPath || null);
+    return info;
+  });
+  ipcMain.handle('scrcpy:pick-path', async (event) => {
+    const win = getAndroidCallerWindow(event);
+    const result = await dialog.showOpenDialog(win, {
+      properties: ['openFile'],
+      filters: process.platform === 'win32' ? [{ name: 'scrcpy executable', extensions: ['exe'] }] : undefined,
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const info = scrcpyService.setScrcpyPath(result.filePaths[0]);
+    store.set('scrcpyPath', result.filePaths[0]);
+    return info;
+  });
+  ipcMain.handle('scrcpy:start', async (event, serial) => {
+    getAndroidCallerWindow(event);
+    const owner = scrcpyWindows.get(serial);
+    if (owner && owner !== event.sender) {
+      throw new Error('This Android phone is already mirrored in another CodeSync window.');
+    }
+    scrcpyWindows.set(serial, event.sender);
+    try {
+      return await scrcpyService.startMirror(serial);
+    } catch (error) {
+      scrcpyWindows.delete(serial);
+      throw error;
+    }
+  });
+  ipcMain.handle('scrcpy:stop', async (event, serial) => {
+    getAndroidCallerWindow(event);
+    const owner = scrcpyWindows.get(serial);
+    if (owner && owner !== event.sender) throw new Error('This mirror session belongs to another CodeSync window.');
+    const stopped = await scrcpyService.stopMirror(serial);
+    scrcpyWindows.delete(serial);
+    return stopped;
+  });
+  ipcMain.handle('scrcpy:restart', async (event, serial) => {
+    getAndroidCallerWindow(event);
+    const owner = scrcpyWindows.get(serial);
+    if (owner && owner !== event.sender) throw new Error('This mirror session belongs to another CodeSync window.');
+    await scrcpyService.stopMirror(serial);
+    scrcpyWindows.set(serial, event.sender);
+    try {
+      return await scrcpyService.startMirror(serial);
+    } catch (error) {
+      scrcpyWindows.delete(serial);
+      throw error;
+    }
+  });
+  ipcMain.handle('scrcpy:attach-window', async (event, options) => {
+    const win = getAndroidCallerWindow(event);
+    const { serial, bounds, visible = true } = options || {};
+    if (typeof serial !== 'string' || scrcpyWindows.get(serial) !== event.sender) {
+      throw new Error('The scrcpy mirror session does not belong to this window.');
+    }
+    const mirror = scrcpyService.getMirror(serial);
+    if (!mirror?.pid) throw new Error('Start scrcpy mirroring before attaching the phone screen.');
+    if (!visible) return runAndroidWindowHost('hide', mirror.pid, '', {}, mirror.windowTitle);
+    if (!bounds || !['x', 'y', 'width', 'height'].every((key) => Number.isInteger(bounds[key])) ||
+        bounds.width < 1 || bounds.height < 1) {
+      throw new TypeError('Valid phone screen bounds are required.');
+    }
+    const nativeHandle = win.getNativeWindowHandle();
+    const parentHandle = nativeHandle.length >= 8
+      ? nativeHandle.readBigUInt64LE(0).toString()
+      : String(nativeHandle.readUInt32LE(0));
+    const scaleFactor = screen.getDisplayMatching(win.getBounds()).scaleFactor;
+    await runAndroidWindowHost('attach', mirror.pid, '', {
+      ParentHandle: parentHandle,
+      X: Math.round(bounds.x * scaleFactor),
+      Y: Math.round(bounds.y * scaleFactor),
+      Width: Math.max(1, Math.round(bounds.width * scaleFactor)),
+      Height: Math.max(1, Math.round(bounds.height * scaleFactor)),
+    }, mirror.windowTitle);
+    scrcpyService.markAttached(serial);
+    return { success: true };
+  });
+
+  ipcMain.handle('flutter:get-sdk-info', (event) => {
+    getAndroidCallerWindow(event);
+    return flutterDevService.getSdkInfo();
+  });
+  ipcMain.handle('flutter:set-sdk-path', (event, flutterPath) => {
+    getAndroidCallerWindow(event);
+    const info = flutterDevService.setFlutterPath(flutterPath);
+    store.set('flutterSdkPath', flutterPath || null);
+    return info;
+  });
+  ipcMain.handle('flutter:pick-sdk-root', async (event) => {
+    const win = getAndroidCallerWindow(event);
+    const result = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const info = flutterDevService.setFlutterPath(result.filePaths[0]);
+    store.set('flutterSdkPath', result.filePaths[0]);
+    return info;
+  });
+  ipcMain.handle('flutter:detect-project', (event, workspacePath, activeFilePath) => {
+    getAndroidCallerWindow(event);
+    return flutterDevService.detectProject(workspacePath, activeFilePath);
+  });
+  ipcMain.handle('flutter:get-run-status', (event) => {
+    getAndroidCallerWindow(event);
+    const status = flutterDevService.getRunStatus();
+    if (!status || flutterRunWindows.get(status.id) !== event.sender) return null;
+    return status;
+  });
+  ipcMain.handle('flutter:doctor', async (event, workspacePath) => {
+    getAndroidCallerWindow(event);
+    const id = `doctor-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    flutterRunWindows.set(id, event.sender);
+    try {
+      return await flutterDevService.runDoctor(id, workspacePath);
+    } finally {
+      flutterRunWindows.delete(id);
+      pendingFlutterEvents.delete(id);
+    }
+  });
+  ipcMain.handle('flutter:run', async (event, options) => {
+    getAndroidCallerWindow(event);
+    const currentRun = flutterDevService.getRunStatus();
+    if (currentRun && flutterRunWindows.get(currentRun.id) !== event.sender) {
+      throw new Error('A Flutter run is already active in another CodeSync window.');
+    }
+    const result = await flutterDevService.runProject(options || {});
+    flutterRunWindows.set(result.id, event.sender);
+    for (const pending of pendingFlutterEvents.get(result.id) || []) {
+      event.sender.send('flutter:event', pending);
+    }
+    pendingFlutterEvents.delete(result.id);
+    return result;
+  });
+  ipcMain.handle('flutter:hot-reload', (event, id) => {
+    getAndroidCallerWindow(event);
+    if (flutterRunWindows.get(id) !== event.sender) throw new Error('Flutter run session does not belong to this window.');
+    return flutterDevService.hotReload();
+  });
+  ipcMain.handle('flutter:hot-restart', (event, id) => {
+    getAndroidCallerWindow(event);
+    if (flutterRunWindows.get(id) !== event.sender) throw new Error('Flutter run session does not belong to this window.');
+    return flutterDevService.hotRestart();
+  });
+  ipcMain.handle('flutter:stop', async (event, id) => {
+    getAndroidCallerWindow(event);
+    if (flutterRunWindows.get(id) !== event.sender) throw new Error('Flutter run session does not belong to this window.');
+    const stopped = await flutterDevService.stopRun();
+    flutterRunWindows.delete(id);
+    pendingFlutterEvents.delete(id);
+    return stopped;
+  });
+  ipcMain.handle('flutter:rebuild', async (event, options) => {
+    getAndroidCallerWindow(event);
+    const currentRun = flutterDevService.getRunStatus();
+    if (currentRun && flutterRunWindows.get(currentRun.id) !== event.sender) {
+      throw new Error('A Flutter run is already active in another CodeSync window.');
+    }
+    const result = await flutterDevService.rebuild(options || {});
+    flutterRunWindows.set(result.id, event.sender);
+    for (const pending of pendingFlutterEvents.get(result.id) || []) {
+      event.sender.send('flutter:event', pending);
+    }
+    pendingFlutterEvents.delete(result.id);
+    return result;
+  });
+  ipcMain.on('flutter:subscribe', (event) => {
+    getAndroidCallerWindow(event);
+  });
+
+  ipcMain.on('github-oauth:ready', (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return;
+    githubOAuthListenerCount += 1;
+    while (pendingGitHubOAuthResults.length) {
+      mainWindow.webContents.send('github-oauth-result', pendingGitHubOAuthResults.shift());
+    }
+  });
+  ipcMain.on('github-oauth:not-ready', (event) => {
+    if (mainWindow && event.sender === mainWindow.webContents) {
+      githubOAuthListenerCount = Math.max(0, githubOAuthListenerCount - 1);
+    }
+  });
+
+  ipcMain.handle('open-external', async (_event, targetUrl) => {
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(targetUrl);
+    } catch {
+      throw new Error('Invalid external URL.');
+    }
+    if (parsedUrl.protocol !== 'https:' || parsedUrl.hostname !== 'github.com') {
+      throw new Error('Only GitHub authorization URLs may be opened externally.');
+    }
+    await shell.openExternal(parsedUrl.toString());
+    return { success: true };
+  });
 
   ipcMain.handle('preview:serve-directory', async (event, directory) => {
     try {
@@ -1233,10 +1808,23 @@ function registerIpcHandlers() {
     }
   });
 
-  // ============================================================
-  // REGISTER SNAPSHOT HANDLERS FIRST
-  // ============================================================
   registerSnapshotHandlers();
+  ipcMain.handle('api-traffic:scan-project', async (_event, workspacePath) => {
+    try { return { success: true, result: await apiTrafficService.scanProject(workspacePath) }; }
+    catch (error) { return { success: false, error: error.message || 'Unable to scan the project.' }; }
+  });
+  ipcMain.handle('api-traffic:load-scan', async (_event, workspacePath) => {
+    try { return { success: true, result: await apiTrafficService.loadScan(workspacePath) }; }
+    catch (error) { return { success: false, error: error.message || 'Unable to load the project scan.' }; }
+  });
+  ipcMain.handle('api-traffic:replay', async (_event, workspacePath, payload) => {
+    try { return { success: true, result: await apiTrafficService.replay(workspacePath, payload) }; }
+    catch (error) { return { success: false, error: error.message || 'Unable to replay the request.' }; }
+  });
+  ipcMain.handle('api-traffic:history', async (_event, workspacePath) => {
+    try { return { success: true, result: await apiTrafficService.history(workspacePath) }; }
+    catch (error) { return { success: false, error: error.message || 'Unable to load request history.' }; }
+  });
 
   // Window controls
   ipcMain.on('window-minimize', (event) => {
@@ -1309,6 +1897,12 @@ function registerIpcHandlers() {
       console.error('Failed to flush sessions before quit:', err);
     }
 
+    try {
+      await Promise.all([flutterDevService.close(), scrcpyService.close(), androidDevService.close()]);
+    } catch (err) {
+      console.error('Failed to stop Android development processes before quit:', err);
+    }
+
     app.quit();
   });
 
@@ -1348,6 +1942,44 @@ function registerIpcHandlers() {
     console.log('IPC: store-delete called for key:', key);
     store.delete(key);
     return true;
+  });
+
+  ipcMain.on('settings-sync:broadcast', (event, settings) => {
+    if (
+      settings === null ||
+      typeof settings !== 'object' ||
+      Array.isArray(settings)
+    ) {
+      console.warn('[Settings Sync] Ignoring an invalid settings payload.');
+      return;
+    }
+
+    const entries = Object.entries(settings);
+    if (
+      entries.length > 500 ||
+      entries.some(
+        ([key, value]) =>
+          key.length > 256 ||
+          !(
+            typeof value === 'boolean' ||
+            typeof value === 'string' ||
+            (typeof value === 'number' && Number.isFinite(value))
+          ),
+      ) ||
+      JSON.stringify(settings).length > 64_000
+    ) {
+      console.warn('[Settings Sync] Ignoring an oversized or invalid settings payload.');
+      return;
+    }
+
+    const senderWindow = BrowserWindow.fromWebContents(event.sender);
+    if (!senderWindow || senderWindow.isDestroyed()) return;
+
+    BrowserWindow.getAllWindows().forEach((window) => {
+      if (window !== senderWindow && !window.isDestroyed()) {
+        window.webContents.send('settings-sync:update', settings);
+      }
+    });
   });
 
   // Dialog
@@ -1555,12 +2187,23 @@ function registerIpcHandlers() {
   ipcMain.handle('fs-read-tree', async (event, folderPath) => {
     console.log('IPC: fs-read-tree called for:', folderPath);
     try {
-      const tree = await buildTree(folderPath);
+      const treeState = { nodes: 0, truncated: false };
+      const tree = await buildTree(folderPath, treeState);
       addRecentFile(folderPath);
-      return { success: true, tree };
+      return { success: true, tree, truncated: treeState.truncated };
     } catch (err) {
       console.error('fs-read-tree error:', err);
       return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('fs-validate-path', async (_event, targetPath) => {
+    if (typeof targetPath !== 'string' || !targetPath.trim()) return { success: false };
+    try {
+      const stat = await fs.stat(targetPath);
+      return { success: stat.isDirectory() };
+    } catch {
+      return { success: false };
     }
   });
 
@@ -1894,16 +2537,11 @@ function registerIpcHandlers() {
   // ===========================
   ipcMain.handle('check-for-updates', async () => {
     console.log('IPC: check-for-updates called');
-    try {
-      return {
-        success: true,
-        updateAvailable: false,
-        version: app.getVersion(),
-      };
-    } catch (err) {
-      console.error('check-for-updates error:', err);
-      return { success: false, error: err.message };
-    }
+    return {
+      success: false,
+      version: app.getVersion(),
+      error: 'No C2X update releases have been published yet.',
+    };
   });
 
   // ===========================
@@ -1958,14 +2596,264 @@ function registerIpcHandlers() {
   console.log('✅ IPC handlers registered successfully');
 }
 
+function registerExtensionIpcHandlers() {
+  if (extensionIpcHandlersRegistered) return;
+  const handleExtensionRequest = async (event, name, operation) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      return { success: false, error: 'Extension requests are only available to the C2X renderer.' };
+    }
+    try {
+      return { success: true, ...(await operation()) };
+    } catch (error) {
+      console.error(`[Extensions] ${name} failed:`, error);
+      return {
+        success: false,
+        error: error.message || `${name} failed.`,
+        ...(error.code ? { errorCode: error.code } : {}),
+        ...(error.signingKey ? { signingKey: error.signingKey } : {}),
+      };
+    }
+  };
+
+  ipcMain.handle('extensions:search', (event, options) =>
+    handleExtensionRequest(event, 'Search', async () => extensionService.search(options)));
+  ipcMain.handle('extensions:details', (event, id) =>
+    handleExtensionRequest(event, 'Details', async () => ({ extension: await extensionService.getDetails(id) })));
+  ipcMain.handle('extensions:trust-signing-key', (event, id, fingerprint) =>
+    handleExtensionRequest(event, 'Trust registry signing key', async () => ({
+      trust: await extensionService.trustSigningKey(id, fingerprint),
+    })));
+  ipcMain.handle('extensions:revoke-signing-key', (event, id, fingerprint) =>
+    handleExtensionRequest(event, 'Revoke registry signing key', async () => ({
+      revocation: await extensionService.revokeSigningKey(id, fingerprint),
+    })));
+  ipcMain.handle('extensions:installed', (event) =>
+    handleExtensionRequest(event, 'List installed extensions', async () => ({ extensions: extensionHost.listInstalled() })));
+  ipcMain.handle('extensions:logs', (event, id) =>
+    handleExtensionRequest(event, 'Read extension runtime logs', async () => ({
+      logs: extensionHost.getRuntimeLogs(id),
+    })));
+  ipcMain.handle('extensions:installed-details', (event, id) =>
+    handleExtensionRequest(event, 'Installed extension details', async () => ({ extension: await extensionService.readInstalledManifest(id) })));
+  ipcMain.handle('extensions:open-folder', (event, id) =>
+    handleExtensionRequest(event, 'Open extension folder', async () => {
+      const directory = extensionHost.getExtensionFolder(id);
+      const openError = await shell.openPath(directory);
+      if (openError) throw new Error(`Could not open extension folder: ${openError}`);
+      return { path: directory };
+    }));
+  ipcMain.handle('extensions:copy-id', (event, id) =>
+    handleExtensionRequest(event, 'Copy extension ID', async () => {
+      const extensionId = validateNativeExtensionId(id);
+      if (!extensionService.getInstalledRecord(extensionId)) {
+        throw new Error(`Extension ${extensionId} is not installed.`);
+      }
+      clipboard.writeText(extensionId);
+      return { id: extensionId };
+    }));
+  ipcMain.handle('extensions:issue-report', (event, id) =>
+    handleExtensionRequest(event, 'Prepare extension issue report', async () => {
+      const extensionId = validateNativeExtensionId(id);
+      const record = extensionService.getInstalledRecord(extensionId);
+      if (!record) throw new Error(`Extension ${extensionId} is not installed.`);
+      const runtime = extensionHost.listInstalled().find((item) => item.id === extensionId)?.runtimeStatus;
+      const report = [
+        'C2X Extension Issue Report',
+        `Extension: ${extensionId}`,
+        `Extension version: ${record.version || 'unknown'}`,
+        `C2X version: ${app.getVersion()}`,
+        `Runtime state: ${runtime?.state || 'unknown'}`,
+        `Generated: ${new Date().toISOString()}`,
+      ].join('\n');
+      const supportURL = [record.support, record.repository]
+        .find((candidate) => {
+          if (typeof candidate !== 'string') return false;
+          try {
+            return new URL(candidate).protocol === 'https:';
+          } catch {
+            return false;
+          }
+        }) || null;
+      return { report, supportURL };
+    }));
+  ipcMain.handle('extensions:submit-issue-report', (event, id, report) =>
+    handleExtensionRequest(event, 'Copy extension issue report', async () => {
+      const extensionId = validateNativeExtensionId(id);
+      const record = extensionService.getInstalledRecord(extensionId);
+      if (!record) throw new Error(`Extension ${extensionId} is not installed.`);
+      if (typeof report !== 'string' || report.length > 5000 ||
+          !report.includes(`Extension: ${extensionId}`)) {
+        throw new TypeError('Issue report is invalid or too large.');
+      }
+      clipboard.writeText(report);
+      const supportURL = [record.support, record.repository]
+        .find((candidate) => {
+          if (typeof candidate !== 'string') return false;
+          try {
+            return new URL(candidate).protocol === 'https:';
+          } catch {
+            return false;
+          }
+        });
+      if (supportURL) await shell.openExternal(supportURL);
+      return { copied: true, openedSupport: Boolean(supportURL) };
+    }));
+  ipcMain.handle('extensions:storage-info', (event, id) =>
+    handleExtensionRequest(event, 'Read extension storage usage', async () => ({
+      storage: await extensionHost.getStorageInfo(id),
+    })));
+  ipcMain.handle('extensions:configuration', (event, id) =>
+    handleExtensionRequest(event, 'Read extension configuration', async () => ({
+      configuration: await extensionHost.readExtensionSettings(id),
+    })));
+  ipcMain.handle('extensions:set-configuration', (event, id, settingId, value) =>
+    handleExtensionRequest(event, 'Update extension configuration', async () => ({
+      result: await extensionHost.updateExtensionSetting(id, settingId, value),
+    })));
+  ipcMain.handle('extensions:reset-configuration', (event, id, settingId) =>
+    handleExtensionRequest(event, 'Reset extension configuration', async () => ({
+      result: await extensionHost.resetExtensionSetting(id, settingId),
+    })));
+  ipcMain.handle('extensions:clear-data', (event, id) =>
+    handleExtensionRequest(event, 'Clear extension data', async () => ({
+      result: await extensionHost.clearExtensionData(id),
+    })));
+  ipcMain.handle('extensions:updates', (event) =>
+    handleExtensionRequest(event, 'Check for updates', async () => ({ updates: await extensionService.getUpdates() })));
+  ipcMain.handle('extensions:recommendations', (event, workspacePath) =>
+    handleExtensionRequest(event, 'Load workspace recommendations', async () => ({
+      extensions: await extensionService.getRecommendations(workspacePath),
+    })));
+  ipcMain.handle('extensions:download-vsix', (event, id, options) =>
+    handleExtensionRequest(event, 'Download VSIX', async () => ({
+      downloadedPackage: await extensionService.downloadVsix(id, options, (progress) => {
+        if (!event.sender.isDestroyed()) event.sender.send('extensions:progress', progress);
+      }),
+    })));
+  ipcMain.handle('extensions:install', (event, id, options) =>
+    handleExtensionRequest(event, 'Install', async () => {
+      const previous = extensionService.getInstalledRecord(id);
+      const wasActive = Boolean(previous?.native && extensionHost.isActive(id));
+      const updating = Boolean(previous);
+      if (wasActive) await extensionHost.deactivate(id);
+      let extension;
+      try {
+        extension = await extensionService.install(id, {
+          ...options,
+          deferFinalize: updating,
+        }, (progress) => {
+          if (!event.sender.isDestroyed()) event.sender.send('extensions:progress', progress);
+        });
+        if (extension.native) await extensionHost.refreshDeclaredCommands(extension.id);
+        if (extension.native && extension.enabled) {
+          if (wasActive) await extensionHost.activate(extension.id);
+          else if (updating) await extensionHost.activateWhenReady(extension.id);
+          else {
+            try {
+              await extensionHost.activateWhenReady(extension.id);
+            } catch (error) {
+              extensionHost.logForId(extension.id, `Installed but not activated: ${error.message}`, 'error', error.stack);
+            }
+          }
+        }
+        if (updating) await extensionService.commitInstall(extension.id);
+      } catch (error) {
+        if (updating) {
+          if (wasActive) await extensionHost.deactivate(id);
+          try {
+            await extensionService.rollbackInstall(id);
+            if (previous.native) await extensionHost.refreshDeclaredCommands(id);
+          } catch (rollbackError) {
+            throw new Error(
+              `Update failed (${error.message}) and the previous extension could not be restored (${rollbackError.message}).`,
+            );
+          }
+          if (previous.native && previous.enabled) {
+            try {
+              if (wasActive) await extensionHost.activate(id);
+              else await extensionHost.activateWhenReady(id);
+            } catch (restoreError) {
+              throw new Error(
+                `Update failed and version ${previous.version} was restored, but the previous runtime could not recover: ${restoreError.message}.`,
+              );
+            }
+          }
+        }
+        throw error;
+      }
+      return {
+        extension: {
+          ...extension,
+          runtimeStatus: extensionHost.listInstalled().find((item) => item.id === extension.id)?.runtimeStatus,
+        },
+      };
+    }));
+  ipcMain.handle('extensions:cancel-install', (event, id) =>
+    handleExtensionRequest(event, 'Cancel install', async () => ({
+      cancelled: extensionService.cancelInstall(id),
+    })));
+  ipcMain.handle('extensions:uninstall', (event, id) =>
+    handleExtensionRequest(event, 'Uninstall', async () => extensionHost.uninstall(id)));
+  ipcMain.handle('extensions:set-enabled', (event, id, enabled) =>
+    handleExtensionRequest(event, 'Change enabled state', async () => ({
+      extension: await extensionHost.setEnabled(id, enabled),
+    })));
+  ipcMain.handle('extensions:reload', (event, id) =>
+    handleExtensionRequest(event, 'Reload extension', async () => ({
+      runtime: await extensionHost.reloadExtension(id),
+    })));
+  ipcMain.handle('extensions:load-development', async (event) => {
+    if (!extensionHost.isDevelopmentMode()) {
+      return { success: false, error: 'Loading unpacked extensions is available only in an unpackaged development build.' };
+    }
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      return { success: false, error: 'Development extensions can only be loaded by the C2X renderer.' };
+    }
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Load Unpacked C2X Extension',
+      properties: ['openDirectory'],
+    });
+    if (result.canceled || !result.filePaths[0]) return { success: true, canceled: true };
+    try {
+      const extension = await extensionHost.loadDevelopmentExtension(result.filePaths[0]);
+      return { success: true, extension };
+    } catch (error) {
+      console.error('[Extensions] Loading unpacked extension failed:', error);
+      return { success: false, error: error.message || 'Could not load unpacked extension.' };
+    }
+  });
+  ipcMain.handle('extensions:grant-permissions', (event, id, permissions) =>
+    handleExtensionRequest(event, 'Grant extension permissions', async () => ({
+      grant: await extensionHost.grantPermissions(id, permissions),
+    })));
+  ipcMain.handle('extensions:set-registry', (event, registryUrl) =>
+    handleExtensionRequest(event, 'Set registry', async () => {
+      const validatedUrl = normalizeRegistryUrl(registryUrl);
+      extensionStore.set('registryUrl', validatedUrl);
+      return { registryUrl: validatedUrl };
+    }));
+
+  extensionIpcHandlersRegistered = true;
+  console.log('Extensions IPC handlers registered');
+}
+
+function ensureIpcHandlersRegistered() {
+  if (ipcHandlersRegistered) return;
+  extensionHost.registerIpcHandlers();
+  registerExtensionIpcHandlers();
+  registerIpcHandlers();
+  registerTerminalHandlers();
+  ipcHandlersRegistered = true;
+  console.log('API Traffic IPC handlers registered');
+}
+
 // ===========================
 // DEEP LINK HANDLER
 // ===========================
 function handleDeepLink(url) {
-  console.log('Deep link received:', url);
-
   try {
     const parsed = new URL(url);
+    if (parsed.protocol !== 'codesync:') return;
     const action = parsed.hostname || parsed.pathname.replace(/^\/+/, '');
 
     if (action === 'verified') {
@@ -1981,6 +2869,24 @@ function handleDeepLink(url) {
       if (token && mainWindow) {
         mainWindow.webContents.send('auth-token', token);
       }
+    } else if (action === 'github') {
+      const status = parsed.searchParams.get('status');
+      if (status !== 'connected' && status !== 'error') return;
+      const reason = parsed.searchParams.get('reason');
+      const result = {
+        status,
+        reason: reason && /^[a-z0-9_]{1,64}$/i.test(reason) ? reason : null,
+      };
+      if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+      }
+      if (mainWindow && githubOAuthListenerCount > 0) {
+        mainWindow.webContents.send('github-oauth-result', result);
+      } else {
+        pendingGitHubOAuthResults.push(result);
+        if (pendingGitHubOAuthResults.length > 10) pendingGitHubOAuthResults.shift();
+      }
     } else {
       console.warn('Unknown deep link action:', action);
     }
@@ -1991,17 +2897,28 @@ function handleDeepLink(url) {
 
 app.on('open-url', (event, url) => {
   event.preventDefault();
+  if (!mainWindow && app.isReady()) createWindow();
   handleDeepLink(url);
 });
 
 app.on('will-quit', () => {
+  void extensionCliBridge.stop().catch((error) => {
+    console.error('[Extensions] Failed to stop local CLI bridge:', error);
+  });
   console.log('Cleaning up global shortcuts...');
   globalShortcut.unregisterAll();
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   console.log('App ready');
+  registerGitIpcHandlers();
   createWindow();
+  try {
+    await extensionHost.initialize();
+    await extensionCliBridge.start();
+  } catch (error) {
+    console.error('[Extensions] Native extension host initialization failed:', error);
+  }
 
   const deepLinkUrl = process.argv.find((arg) => arg.startsWith('codesync://'));
   if (deepLinkUrl) {
@@ -2011,6 +2928,11 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
+      if (extensionHost.started) {
+        void extensionHost.restoreEnabledExtensions().catch((error) => {
+          console.error('[Extensions] Could not restore native extensions:', error);
+        });
+      }
     }
   });
 });

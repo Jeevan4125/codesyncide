@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
+import type { FormEvent } from "react";
 import { X, GitBranch, Folder, Loader2, CheckCircle, AlertCircle, Terminal } from "lucide-react";
 
 interface CloneRepositoryModalProps {
@@ -8,6 +9,7 @@ interface CloneRepositoryModalProps {
   isCloning?: boolean;
   cloneError?: string | null;
   cloneProgress?: string;
+  initialRepoUrl?: string;
 }
 
 const CloneRepositoryModal: React.FC<CloneRepositoryModalProps> = ({
@@ -17,6 +19,7 @@ const CloneRepositoryModal: React.FC<CloneRepositoryModalProps> = ({
   isCloning = false,
   cloneError = null,
   cloneProgress = "",
+  initialRepoUrl = "",
 }) => {
   const [repoUrl, setRepoUrl] = useState("");
   const [targetPath, setTargetPath] = useState("");
@@ -45,12 +48,12 @@ const CloneRepositoryModal: React.FC<CloneRepositoryModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setRepoUrl("");
+      setRepoUrl(initialRepoUrl);
       setTargetPath("");
-      setUrlError(null);
+      validateUrl(initialRepoUrl);
       setTimeout(() => inputRef.current?.focus(), 100);
     }
-  }, [isOpen]);
+  }, [isOpen, initialRepoUrl, validateUrl]);
 
   // Auto-scroll progress to bottom
   useEffect(() => {
@@ -59,7 +62,7 @@ const CloneRepositoryModal: React.FC<CloneRepositoryModalProps> = ({
     }
   }, [cloneProgress]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (repoUrl.trim() && targetPath.trim() && !urlError) {
       onClone(repoUrl.trim(), targetPath.trim());

@@ -2,8 +2,13 @@
 import { RoomModel } from '../models/Room.js';
 import { ParticipantModel } from '../models/Participant.js';
 import { ActivityModel } from '../models/Activity.js';
+import { UserModel } from '../../../models/User.js';
+import { CallService } from './CallService.js';
 import { formatRoom } from '../utils/formatters.js';
 import { ROLE_TYPES } from '../constants/index.js';
+
+const roomError = (message, statusCode) =>
+  Object.assign(new Error(message), { statusCode });
 
 export class RoomService {
   static async createRoom(data, userId, username) {
@@ -60,11 +65,11 @@ export class RoomService {
     const room = await RoomModel.findByInviteCode(inviteCode);
     if (!room) {
       console.log('❌ [RoomService.joinRoom] Room not found for inviteCode:', inviteCode);
-      throw new Error('Invalid room ID. Please check and try again.');
+      throw roomError('Invalid room ID. Please check and try again.', 400);
     }
     
     if (!room.is_active) {
-      throw new Error('Room is no longer active');
+      throw roomError('Room is no longer active', 400);
     }
     
     console.log('✅ [RoomService.joinRoom] Room found:', room.id, room.name);
@@ -80,7 +85,7 @@ export class RoomService {
     if (participant) {
       console.log('👤 [RoomService.joinRoom] Participant already exists:', participant.id);
       if (participant.left_at) {
-        await ParticipantModel.updateStatus(participant.id, 'online');
+        await ParticipantModel.rejoin(participant.id);
       }
       const participants = await ParticipantModel.findByRoom(room.id);
       return formatRoom(room, participants);
@@ -125,6 +130,7 @@ export class RoomService {
       throw new Error('Participant not found');
     }
     
+    await CallService.removeParticipant(roomId, participant);
     await ParticipantModel.leave(participant.id);
     
     await ActivityModel.create({
@@ -161,7 +167,36 @@ export class RoomService {
     } else if (guestId) {
       participant = await ParticipantModel.findByRoomAndGuest(roomId, guestId);
     }
-    return participant || null;
+    return participant && !participant.left_at ? participant : null;
+  }
+
+  static async getParticipantProfile(roomId, participantId) {
+    const participant = await ParticipantModel.findActiveByIdInRoom(
+      participantId,
+      roomId,
+    );
+    if (!participant) {
+      throw roomError('Target participant not found', 404);
+    }
+
+    const account = participant.user_id
+      ? await UserModel.findPublicProfileById(participant.user_id)
+      : null;
+
+    return {
+      memberId: participant.id,
+      displayName: account?.full_name || participant.username,
+      username: account?.username || null,
+      isVerified: account ? Boolean(account.is_verified) : null,
+      accountCreatedAt: account?.created_at || null,
+      role: participant.role,
+      status: participant.status,
+      joinedAt: participant.joined_at,
+      lastActive: participant.last_active,
+      currentFile: participant.current_file
+        ? participant.current_file.split(/[\\/]/).pop()
+        : null,
+    };
   }
 
   static async updateParticipantStatus(roomId, userId, status, guestId = null) {
@@ -181,23 +216,77 @@ export class RoomService {
   }
 
   static async updateParticipantRole(roomId, userId, targetUserId, role, guestId = null) {
-    let requester;
-    if (userId) {
-      requester = await ParticipantModel.findByRoomAndUser(roomId, userId);
-    } else if (guestId) {
-      requester = await ParticipantModel.findByRoomAndGuest(roomId, guestId);
-    }
-    
+    const requester = userId
+      ? await ParticipantModel.findActiveByRoomAndUser(roomId, userId)
+      : guestId
+        ? await ParticipantModel.findActiveByRoomAndGuest(roomId, guestId)
+        : null;
     if (!requester || requester.role !== ROLE_TYPES.OWNER) {
-      throw new Error('Only owner can change roles');
+      throw roomError('Only the room owner can change roles', 403);
     }
-    
-    const target = await ParticipantModel.findByRoomAndUser(roomId, targetUserId);
+
+    if (![ROLE_TYPES.EDITOR, ROLE_TYPES.VIEWER].includes(role)) {
+      throw roomError('Role must be editor or viewer', 400);
+    }
+
+    const target = await ParticipantModel.findActiveByIdInRoom(targetUserId, roomId);
     if (!target) {
-      throw new Error('Target participant not found');
+      throw roomError('Target participant not found', 404);
     }
-    
+
+    if (target.role === ROLE_TYPES.OWNER || target.id === requester.id) {
+      throw roomError('The room owner role cannot be changed', 403);
+    }
+
     await ParticipantModel.updateRole(target.id, role);
+    await ActivityModel.create({
+      room_id: roomId,
+      user_id: userId || null,
+      guest_id: guestId || null,
+      username: requester.username,
+      activity_type: 'role_changed',
+      details: { participant_id: target.id, role },
+    });
     return this.getRoomInfo(roomId);
+  }
+
+  static async removeParticipant(roomId, requesterUserId, targetParticipantId) {
+    const requester = await ParticipantModel.findActiveByRoomAndUser(
+      roomId,
+      requesterUserId,
+    );
+    if (!requester || requester.role !== ROLE_TYPES.OWNER) {
+      throw roomError('Only the room owner can remove members', 403);
+    }
+
+    const target = await ParticipantModel.findActiveByIdInRoom(
+      targetParticipantId,
+      roomId,
+    );
+    if (!target) {
+      throw roomError('Target participant not found', 404);
+    }
+    if (target.role === ROLE_TYPES.OWNER || target.id === requester.id) {
+      throw roomError('The room owner cannot be removed', 403);
+    }
+
+    await CallService.removeParticipant(roomId, target);
+    await ParticipantModel.leave(target.id);
+    await ActivityModel.create({
+      room_id: roomId,
+      user_id: requesterUserId,
+      username: requester.username,
+      activity_type: 'leave',
+      details: {
+        action: 'removed_from_room',
+        participant_id: target.id,
+        username: target.username,
+      },
+    });
+
+    return {
+      participant: target,
+      room: await this.getRoomInfo(roomId),
+    };
   }
 }

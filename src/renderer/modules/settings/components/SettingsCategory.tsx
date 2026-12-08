@@ -6,12 +6,14 @@ interface SettingsCategoryProps {
   title: string;
   settings: SettingDefinition[];
   highlightQuery?: string;
+  scope?: "user" | "workspace";
 }
 
 const SettingsCategory: React.FC<SettingsCategoryProps> = ({
   title,
   settings,
   highlightQuery,
+  scope,
 }) => {
   if (settings.length === 0) return null;
 
@@ -29,6 +31,7 @@ const SettingsCategory: React.FC<SettingsCategoryProps> = ({
             key={def.id}
             definition={def}
             highlightQuery={highlightQuery}
+            scope={scope}
           />
         ))}
       </div>

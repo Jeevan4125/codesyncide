@@ -1,0 +1,20 @@
+{
+  "id": "c2x.fileexplorertools",
+  "name": "C2X File Explorer Tools",
+  "publisher": "c2x",
+  "version": "1.0.0",
+  "description": "Workspace and active-editor helpers for the native C2X extension API.",
+  "main": "main.mjs",
+  "c2xApiVersion": "^1.0.0",
+  "activationEvents": ["onCommand:c2x.fileexplorertools.showWorkspaceInfo"],
+  "dependencies": [],
+  "permissions": ["commands", "window.message", "workspace.read", "editor.read"],
+  "contributes": {
+    "commands": [
+      {
+        "command": "c2x.fileexplorertools.showWorkspaceInfo",
+        "title": "C2X File Explorer Tools: Show Workspace Information"
+      }
+    ]
+  }
+}

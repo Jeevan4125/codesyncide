@@ -58,24 +58,28 @@ const IconThemeQuickPick: React.FC<IconThemeQuickPickProps> = ({ isOpen, onClose
     [rows],
   );
 
+  const firstSelectableIndex = selectableIndices[0] ?? 0;
+
   useEffect(() => {
-    setActiveIndex(selectableIndices[0] ?? 0);
-  }, [query]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (isOpen) setActiveIndex(firstSelectableIndex);
+  }, [firstSelectableIndex, isOpen, query]);
 
   useEffect(() => {
     const el = itemRefs.current[activeIndex];
     if (el) el.scrollIntoView({ block: "nearest" });
   }, [activeIndex]);
 
+  const activeThemeId =
+    rows[activeIndex]?.type === "theme" ? rows[activeIndex].theme.id : null;
+
   useEffect(() => {
-    if (!isOpen) return;
-    const row = rows[activeIndex];
-    if (row?.type === "theme") {
-      ThemeService.previewIconTheme(row.theme.id);
+    if (isOpen && activeThemeId) {
+      ThemeService.previewIconTheme(activeThemeId);
     }
-  }, [activeIndex, isOpen, rows]);
+  }, [activeThemeId, isOpen]);
 
   const moveActive = (direction: 1 | -1) => {
+    if (!selectableIndices.length) return;
     const pos = selectableIndices.indexOf(activeIndex);
     const nextPos =
       pos === -1
@@ -149,7 +153,11 @@ const IconThemeQuickPick: React.FC<IconThemeQuickPickProps> = ({ isOpen, onClose
         </div>
 
         <div className="max-h-[420px] overflow-y-auto py-1">
-          {rows.map((row, index) => {
+          {rows.length === 0 ? (
+            <div className="px-3 py-6 text-center text-[12px] opacity-60">
+              No file icon themes found
+            </div>
+          ) : rows.map((row, index) => {
             if (row.type === "separator") {
               return (
                 <div

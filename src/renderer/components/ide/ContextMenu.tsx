@@ -21,6 +21,7 @@ interface ContextMenuProps {
   y: number;
   items: ContextMenuItem[];
   onClose: () => void;
+  backgroundColor?: string;
 }
 
 const MENU_WIDTH = 240;
@@ -133,7 +134,13 @@ const MenuList: React.FC<{
   );
 };
 
-const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }) => {
+const ContextMenu: React.FC<ContextMenuProps> = ({
+  x,
+  y,
+  items,
+  onClose,
+  backgroundColor,
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ top: number; left: number }>({
     top: y,
@@ -160,7 +167,7 @@ const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }) => {
   }, [x, y]);
 
   useEffect(() => {
-    const handleClick = (e: MouseEvent) => {
+    const handleOutsideInteraction = (e: Event) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         onClose();
       }
@@ -171,32 +178,54 @@ const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }) => {
     const handleScroll = () => onClose();
 
     const t = setTimeout(() => {
-      document.addEventListener("mousedown", handleClick);
-      document.addEventListener("keydown", handleKey);
+      document.addEventListener("pointerdown", handleOutsideInteraction, true);
+      document.addEventListener("mousedown", handleOutsideInteraction, true);
+      document.addEventListener("touchstart", handleOutsideInteraction, true);
+      document.addEventListener("click", handleOutsideInteraction, true);
+      document.addEventListener("keydown", handleKey, true);
       window.addEventListener("scroll", handleScroll, true);
       window.addEventListener("blur", onClose);
     }, 0);
 
     return () => {
       clearTimeout(t);
-      document.removeEventListener("mousedown", handleClick);
-      document.removeEventListener("keydown", handleKey);
+      document.removeEventListener("pointerdown", handleOutsideInteraction, true);
+      document.removeEventListener("mousedown", handleOutsideInteraction, true);
+      document.removeEventListener("touchstart", handleOutsideInteraction, true);
+      document.removeEventListener("click", handleOutsideInteraction, true);
+      document.removeEventListener("keydown", handleKey, true);
       window.removeEventListener("scroll", handleScroll, true);
       window.removeEventListener("blur", onClose);
     };
   }, [onClose]);
 
   return (
-    <MenuList
-      items={items}
-      onClose={onClose}
-      menuRef={containerRef}
-      style={{
-        top: position.top,
-        left: position.left,
-        visibility: ready ? "visible" : "hidden",
-      }}
-    />
+    <>
+      <button
+        type="button"
+        aria-label="Close context menu"
+        className="fixed inset-0 z-[999] cursor-default"
+        onPointerDown={onClose}
+      />
+      <MenuList
+        items={items}
+        onClose={onClose}
+        menuRef={containerRef}
+        style={{
+          top: position.top,
+          left: position.left,
+          visibility: ready ? "visible" : "hidden",
+          ...(backgroundColor
+            ? {
+                background: backgroundColor,
+                backgroundColor,
+                backgroundImage: "none",
+                opacity: 1,
+              }
+            : {}),
+        }}
+      />
+    </>
   );
 };
 

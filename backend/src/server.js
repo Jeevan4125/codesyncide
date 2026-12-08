@@ -2,11 +2,18 @@
 import app from "./app.js";
 import { initDatabase, closeDatabase, query } from "./config/database.js";
 import { setupCollaborationSocket } from "./modules/team-collaboration/index.js";
+import { initSocketService } from "./modules/team-collaboration/services/socketService.js";
 import { setupAnalyticsSocket } from "./sockets/analyticsSocket.js";
 import { attachAnalyticsSocket } from "./routes/analyticsRoutes.js";
+import { registerTaskSocket } from "./sockets/taskSocket.js";
+import { ensureTaskSchema } from "./models/taskModel.js";
 import { createServer } from "http";
-import { Server } from "socket.io";
 import dotenv from "dotenv";
+import { GitHubConnectionModel } from "./models/GitHubConnection.js";
+import { RecentWorkspaceModel } from "./models/RecentWorkspace.js";
+import { SharedWorkspaceService } from "./modules/team-collaboration/services/SharedWorkspaceService.js";
+import { ChatAttachmentService } from "./modules/team-collaboration/services/ChatAttachmentService.js";
+import { validateC2xRegistryConfig } from "./modules/c2x-registry/registryConfig.js";
 
 dotenv.config();
 
@@ -67,35 +74,61 @@ const ensureAnalyticsSchema = async () => {
   `);
 };
 
+const ensureCollaborationChatSchema = async () => {
+  await query(`
+    ALTER TABLE room_messages
+    ADD COLUMN IF NOT EXISTS is_edited BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP
+  `);
+  await query(`
+    CREATE TABLE IF NOT EXISTS room_message_reads (
+      id BIGSERIAL PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES collaboration_rooms(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      guest_id TEXT,
+      username TEXT NOT NULL,
+      last_read_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_room_message_reads_user
+      ON room_message_reads(room_id, user_id) WHERE user_id IS NOT NULL
+  `);
+  await query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_room_message_reads_guest
+      ON room_message_reads(room_id, guest_id) WHERE guest_id IS NOT NULL
+  `);
+  await query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_message_reactions_user
+      ON message_reactions(message_id, user_id, reaction) WHERE user_id IS NOT NULL
+  `);
+  await query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_message_reactions_guest
+      ON message_reactions(message_id, guest_id, reaction) WHERE guest_id IS NOT NULL
+  `);
+};
+
 // Initialize database and start server
 const startServer = async () => {
   try {
+    const registryConfig = validateC2xRegistryConfig();
+    console.log(`C2X Registry ${registryConfig.enabled ? "enabled" : "disabled"}.`);
     // Initialize PostgreSQL database
     await initDatabase();
     await ensureAnalyticsSchema();
+    await RecentWorkspaceModel.ensureSchema();
+    await ensureCollaborationChatSchema();
+    await ensureTaskSchema();
+    await GitHubConnectionModel.ensureSchema();
+    await SharedWorkspaceService.ensureSchema();
+    await ChatAttachmentService.ensureSchema();
     console.log("✅ PostgreSQL connected successfully");
 
     // Create HTTP server
     const httpServer = createServer(app);
 
     // Initialize Socket.IO
-    const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:5173")
-      .split(",")
-      .map((o) => o.trim());
-
-    const io = new Server(httpServer, {
-      cors: {
-        origin: (origin, callback) => {
-          if (!origin || allowedOrigins.includes(origin)) {
-            return callback(null, true);
-          }
-          return callback(new Error("Not allowed by CORS"));
-        },
-        credentials: true,
-      },
-      pingTimeout: 30000,
-      pingInterval: 25000,
-    });
+    const io = initSocketService(httpServer);
 
     // Setup collaboration socket handlers
     setupCollaborationSocket(io);
@@ -103,6 +136,9 @@ const startServer = async () => {
     // Setup analytics socket handlers (progress + real-time updates)
     const analyticsSocket = setupAnalyticsSocket(io);
     attachAnalyticsSocket(analyticsSocket);
+
+    // Setup task socket handlers
+    registerTaskSocket(io);
 
     // Start server
     httpServer.listen(PORT, () => {

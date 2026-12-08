@@ -1,4 +1,14 @@
-const AI_API_URL = "https://codesync-backend-iuc4.onrender.com/api/ai";
+const resolveAiApiUrl = (): string => {
+  const candidates = [
+    (import.meta.env.VITE_API_URL || "http://localhost:5000/api").replace(/\/+$/, ""),
+    "http://localhost:5000/api",
+    "https://codesync-backend-iuc4.onrender.com/api",
+  ];
+
+  return `${candidates.find(Boolean)}/ai`;
+};
+
+const AI_API_URL = resolveAiApiUrl();
 
 export interface ChatMessage {
   id: string;
@@ -35,10 +45,24 @@ export const sendChatMessage = async (
     });
 
     if (!response.ok) {
-      const error = await response.json();
-      throw new Error(
-        error.message || `HTTP error! status: ${response.status}`,
-      );
+      let errorMessage = `HTTP error! status: ${response.status}`;
+
+      try {
+        const text = await response.text();
+        if (text) {
+          const parsed = JSON.parse(text);
+          errorMessage = parsed.message || parsed.error || text;
+        }
+      } catch {
+        try {
+          const raw = await response.clone().text();
+          if (raw) errorMessage = raw;
+        } catch {
+          errorMessage = `HTTP error! status: ${response.status}`;
+        }
+      }
+
+      throw new Error(errorMessage);
     }
 
     const reader = response.body?.getReader();
@@ -54,25 +78,43 @@ export const sendChatMessage = async (
       if (done) break;
 
       buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
+      const chunks = buffer.split(/\r?\n\r?\n/);
+      buffer = chunks.pop() || "";
 
-      for (const line of lines) {
-        if (line.startsWith("data: ")) {
-          const data = line.slice(6);
-          if (data === "[DONE]") {
-            return;
+      for (const chunk of chunks) {
+        const lines = chunk.split(/\r?\n/);
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) continue;
+
+          const data = trimmed.replace(/^data:\s*/, "").trim();
+          if (!data || data === "[DONE]") {
+            if (data === "[DONE]") return;
+            continue;
           }
+
           try {
             const parsed = JSON.parse(data);
-            if (parsed.content) {
-              onChunk(parsed.content);
-            }
-            if (parsed.error) {
+
+            if (parsed?.error) {
               throw new Error(parsed.error);
             }
-          } catch (e) {
-            console.error("Error parsing SSE data:", e);
+
+            if (typeof parsed?.content === "string") {
+              onChunk(parsed.content);
+            }
+          } catch (error) {
+            if (data === "[DONE]") {
+              return;
+            }
+
+            if (error instanceof SyntaxError) {
+              console.warn("Ignoring non-JSON SSE payload:", data);
+              continue;
+            }
+
+            throw error;
           }
         }
       }

@@ -27,10 +27,20 @@ export default {
         fadeIn: {
           '0%': { opacity: '0', transform: 'translateY(8px)' },
           '100%': { opacity: '1', transform: 'translateY(0)' }
+        },
+        slideUp: {
+          '0%': { opacity: '0', transform: 'translateY(12px)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' }
+        },
+        slideDown: {
+          '0%': { opacity: '1', transform: 'translateY(0)' },
+          '100%': { opacity: '0', transform: 'translateY(8px)' }
         }
       },
       animation: {
-        fadeIn: 'fadeIn 0.6s ease-out forwards'
+        fadeIn: 'fadeIn 0.6s ease-out forwards',
+        slideUp: 'slideUp 0.22s ease-out forwards',
+        slideDown: 'slideDown 0.16s ease-in forwards'
       }
     }
   },

@@ -1,117 +1,144 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CommandRegistry } from "./CommandRegistry";
 import { CommandService } from "./CommandService";
 import { ShortcutStorage } from "../modules/keyboard-shortcuts/services/ShortcutStorage";
+import {
+  formatKeybinding,
+  normalizeKeyEvent,
+} from "../modules/keyboard-shortcuts/services/ShortcutResolver";
+import {
+  getShortcutFocusContext,
+  matchesShortcutContext,
+} from "../modules/keyboard-shortcuts/services/ShortcutContextResolver";
 
 const CHORD_TIMEOUT_MS = 3000;
+const MODIFIER_KEYS = new Set(["control", "shift", "alt", "meta"]);
+const NATIVE_EDITING_SHORTCUTS = new Set([
+  "ctrl+x",
+  "ctrl+c",
+  "ctrl+v",
+  "ctrl+z",
+  "ctrl+y",
+  "ctrl+a",
+  "delete",
+  "backspace",
+]);
 
-function normalizeEvent(e: KeyboardEvent): string {
-  const parts: string[] = [];
-  if (e.ctrlKey || e.metaKey) parts.push("ctrl");
-  if (e.shiftKey) parts.push("shift");
-  if (e.altKey) parts.push("alt");
-
-  const key = e.key.toLowerCase();
-  if (!["control", "shift", "alt", "meta"].includes(key)) {
-    parts.push(key === "," ? "," : key === "`" ? "`" : key);
-  }
-
-  return parts.join("+");
-}
-
-function isModifierOnly(e: KeyboardEvent): boolean {
-  return ["control", "shift", "alt", "meta"].includes(e.key.toLowerCase());
-}
-
-/** Effective keybinding for a command id: user override (if any) wins over the registered default. */
 function effectiveKeybinding(id: string, registeredDefault?: string): string | null {
   const override = ShortcutStorage.getOverride(id);
-  if (override) return override.key; // may be null (explicitly unbound)
-  return registeredDefault ?? null;
+  return override ? override.key : registeredDefault ?? null;
 }
 
 /**
- * useKeyboardShortcutManager
- * -----------------------------
- * Global keydown listener that looks up every registered command's
- * effective keybinding (schema default, or user override from
- * ShortcutStorage) and executes the matching command via CommandService.
- *
- * Supports both single-key combos ("ctrl+s") and VS Code style two-step
- * chord sequences ("ctrl+k ctrl+s"): pressing a leader chord that is a
- * *prefix* of one or more registered multi-chord bindings arms a short
- * window during which the next keydown is matched as the second chord
- * instead of independently.
- *
- * Mounted once, high up in the tree (IDEWorkspace), independent of the
- * Command Palette's own Ctrl+Shift+P handling in useCommandPalette.
+ * Installs one capture-phase keydown listener for the IDE. Monaco and native
+ * inputs retain their standard editing shortcuts; registered commands handle
+ * the remaining workbench bindings.
  */
-export function useKeyboardShortcutManager() {
+export function useKeyboardShortcutManager(sidebarVisible = false): string | null {
   const pendingChordRef = useRef<string | null>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reportedConflictsRef = useRef(new Set<string>());
+  const [pendingLabel, setPendingLabel] = useState<string | null>(null);
 
   useEffect(() => {
     const clearPending = () => {
       pendingChordRef.current = null;
+      setPendingLabel(null);
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
         timeoutRef.current = null;
       }
     };
 
-    const findMatch = (combo: string) => {
-      return CommandRegistry.getAll().find((c) => {
-        const effective = effectiveKeybinding(c.id, c.keybinding);
-        return effective === combo;
+    const getMatches = (binding: string, target: EventTarget | null) =>
+      CommandRegistry.getAll().filter((command) => {
+        const effective = effectiveKeybinding(command.id, command.keybinding);
+        const when = ShortcutStorage.getOverride(command.id)?.when ?? command.when;
+        return effective === binding && matchesShortcutContext(when, target, sidebarVisible);
       });
-    };
 
-    const hasPrefixMatch = (prefix: string) => {
-      return CommandRegistry.getAll().some((c) => {
-        const effective = effectiveKeybinding(c.id, c.keybinding);
-        return !!effective && effective.startsWith(prefix + " ");
+    const hasPrefixMatch = (prefix: string, target: EventTarget | null) =>
+      CommandRegistry.getAll().some((command) => {
+        const effective = effectiveKeybinding(command.id, command.keybinding);
+        const when = ShortcutStorage.getOverride(command.id)?.when ?? command.when;
+        return (
+          Boolean(effective?.startsWith(`${prefix} `)) &&
+          matchesShortcutContext(when, target, sidebarVisible)
+        );
       });
-    };
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (isModifierOnly(e)) return;
-      const combo = normalizeEvent(e);
-      if (!combo) return;
-
-      if (pendingChordRef.current) {
-        const fullChord = `${pendingChordRef.current} ${combo}`;
-        const match = findMatch(fullChord);
-        clearPending();
-        if (match) {
-          e.preventDefault();
-          e.stopPropagation();
-          CommandService.execute(match.id);
-          return;
-        }
-        // Second chord didn't match anything - fall through and treat this
-        // keydown as a fresh, independent lookup below.
+    const executeMatch = (binding: string, matches: ReturnType<typeof getMatches>) => {
+      if (matches.length > 1 && !reportedConflictsRef.current.has(binding)) {
+        reportedConflictsRef.current.add(binding);
+        console.warn(
+          `Conflicting keybinding "${formatKeybinding(binding)}":`,
+          matches.map((command) => command.id),
+        );
       }
+      const command = matches[0];
+      if (!command) return;
+      void CommandService.execute(command.id).catch((error) => {
+        console.error(`Shortcut command "${command.id}" failed:`, error);
+      });
+    };
 
-      const exact = findMatch(combo);
-      if (exact) {
-        e.preventDefault();
-        e.stopPropagation();
-        CommandService.execute(exact.id);
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (document.querySelector("[data-keybinding-recorder='true']")) return;
+      if (event.repeat || MODIFIER_KEYS.has(event.key.toLowerCase())) return;
+      if (event.key === "Escape" && pendingChordRef.current) {
+        event.preventDefault();
+        clearPending();
         return;
       }
 
-      if (hasPrefixMatch(combo)) {
-        e.preventDefault();
-        e.stopPropagation();
-        pendingChordRef.current = combo;
-        timeoutRef.current = setTimeout(clearPending, CHORD_TIMEOUT_MS);
+      const chord = normalizeKeyEvent(event);
+      if (!chord) return;
+
+      if (pendingChordRef.current) {
+        const sequence = `${pendingChordRef.current} ${chord}`;
+        const sequenceMatches = getMatches(sequence, event.target);
+        clearPending();
+        if (sequenceMatches.length > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          executeMatch(sequence, sequenceMatches);
+          return;
+        }
       }
+
+      if (hasPrefixMatch(chord, event.target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        pendingChordRef.current = chord;
+        setPendingLabel(formatKeybinding(chord));
+        timeoutRef.current = setTimeout(clearPending, CHORD_TIMEOUT_MS);
+        return;
+      }
+
+      const matches = getMatches(chord, event.target);
+      if (matches.length === 0) return;
+      const focus = getShortcutFocusContext(event.target, sidebarVisible);
+      if (
+        NATIVE_EDITING_SHORTCUTS.has(chord) &&
+        (focus.textInputFocus || focus.terminalFocus || focus.editorTextFocus)
+      ) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+      executeMatch(chord, matches);
     };
 
+    const cancelChord = () => clearPending();
     window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("blur", cancelChord);
     return () => {
       window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("blur", cancelChord);
       clearPending();
     };
-  }, []);
+  }, [sidebarVisible]);
+
+  return pendingLabel;
 }

@@ -2,7 +2,11 @@
 
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { CodeSyncNotification, NotificationType } from '../types/notification';
+import {
+  CodeSyncNotification,
+  CollaborationChatNotificationInput,
+  NotificationType,
+} from '../types/notification';
 
 const MAX_NOTIFICATIONS = 100;
 
@@ -18,13 +22,17 @@ interface NotificationActions {
     message: string,
     type: NotificationType,
     source?: string,
-    action?: CodeSyncNotification['action']
+    action?: CodeSyncNotification['action'],
+    playSound?: boolean
   ) => string;
+  addCollaborationChatNotification: (
+    input: CollaborationChatNotificationInput
+  ) => string | null;
   removeNotification: (id: string) => void;
   markAsRead: (id: string) => void;
-  markAllAsRead: () => void;
-  clearNotifications: () => void;
-  getUnreadCount: () => number;
+  markAllAsRead: (recipientKey?: string | null) => void;
+  clearNotifications: (recipientKey?: string | null) => void;
+  getUnreadCount: (recipientKey?: string | null) => number;
   getNotifications: (filter?: { type?: NotificationType | 'all'; search?: string }) => CodeSyncNotification[];
   getRecentNotifications: (limit?: number) => CodeSyncNotification[];
 }
@@ -41,7 +49,7 @@ export const useNotificationStore = create<NotificationStore>()(
       isLoading: false,
       error: null,
 
-      addNotification: (title, message, type, source, action) => {
+      addNotification: (title, message, type, source, action, playSound) => {
         const notification: CodeSyncNotification = {
           id: generateId(),
           title,
@@ -50,6 +58,7 @@ export const useNotificationStore = create<NotificationStore>()(
           timestamp: Date.now(),
           read: false,
           source,
+          playSound,
           action,
         };
 
@@ -81,6 +90,47 @@ export const useNotificationStore = create<NotificationStore>()(
         return notification.id;
       },
 
+      addCollaborationChatNotification: (input) => {
+        const existing = get().notifications.find(
+          (notification) =>
+            notification.collaborationChat?.messageId === input.messageId &&
+            notification.recipientKey === input.recipientKey,
+        );
+        if (existing) return null;
+
+        const createdAt = new Date(input.createdAt).getTime();
+        const notification: CodeSyncNotification = {
+          id: generateId(),
+          title: input.senderName,
+          message: input.message,
+          type: 'info',
+          timestamp: Number.isFinite(createdAt) ? createdAt : Date.now(),
+          read: false,
+          source: input.roomName,
+          recipientKey: input.recipientKey,
+          collaborationChat: {
+            roomId: input.roomId,
+            roomName: input.roomName,
+            messageId: input.messageId,
+            senderId: input.senderId,
+            senderGuestId: input.senderGuestId,
+            senderAvatarUrl: input.senderAvatarUrl ?? null,
+          },
+          action: {
+            label: 'Open chat',
+            type: 'COLLABORATION_CHAT',
+            payload: { roomId: input.roomId, messageId: input.messageId },
+          },
+        };
+        set((state) => ({
+          notifications: [notification, ...state.notifications].slice(
+            0,
+            MAX_NOTIFICATIONS,
+          ),
+        }));
+        return notification.id;
+      },
+
       removeNotification: (id) => {
         set((state) => ({
           notifications: state.notifications.filter((n) => n.id !== id),
@@ -95,18 +145,39 @@ export const useNotificationStore = create<NotificationStore>()(
         }));
       },
 
-      markAllAsRead: () => {
+      markAllAsRead: (recipientKey) => {
         set((state) => ({
-          notifications: state.notifications.map((n) => ({ ...n, read: true })),
+          notifications: state.notifications.map((notification) =>
+            !notification.recipientKey ||
+            recipientKey === undefined ||
+            notification.recipientKey === recipientKey
+              ? { ...notification, read: true }
+              : notification,
+          ),
         }));
       },
 
-      clearNotifications: () => {
-        set({ notifications: [] });
+      clearNotifications: (recipientKey) => {
+        set((state) => ({
+          notifications:
+            recipientKey === undefined
+              ? []
+              : state.notifications.filter(
+                  (notification) =>
+                    notification.recipientKey &&
+                    notification.recipientKey !== recipientKey,
+                ),
+        }));
       },
 
-      getUnreadCount: () => {
-        return get().notifications.filter((n) => !n.read).length;
+      getUnreadCount: (recipientKey) => {
+        return get().notifications.filter(
+          (notification) =>
+            !notification.read &&
+            (!notification.recipientKey ||
+              recipientKey === undefined ||
+              notification.recipientKey === recipientKey),
+        ).length;
       },
 
       getNotifications: (filter) => {
@@ -165,7 +236,8 @@ export const useNotificationStore = create<NotificationStore>()(
 );
 
 // Export convenience hooks
-export const useUnreadCount = () => useNotificationStore((state) => state.getUnreadCount());
+export const useUnreadCount = (recipientKey?: string | null) =>
+  useNotificationStore((state) => state.getUnreadCount(recipientKey));
 export const useNotifications = (filter?: { type?: NotificationType | 'all'; search?: string }) =>
   useNotificationStore((state) => state.getNotifications(filter));
 export const useRecentNotifications = (limit?: number) =>

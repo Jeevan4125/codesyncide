@@ -1,36 +1,34 @@
-// src/models/taskModel.js
-// Raw SQL model (better-sqlite3) for CodeSync tasks.
-// Assumes `db` is a better-sqlite3 Database instance exported from your db/config module.
+// backend/src/models/taskModel.js
+import { query } from '../config/database.js';
+import { randomUUID } from 'crypto';
 
-const db = require('../config/database'); // adjust path to match your existing config module
-const { randomUUID } = require('crypto');
-
-// ---- Schema ----------------------------------------------------------
-// Run once at startup (call ensureTaskSchema() from server.js/app.js bootstrap)
-function ensureTaskSchema() {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS tasks (
-      id            TEXT PRIMARY KEY,
-      workspace_id  TEXT,
-      title         TEXT NOT NULL,
-      description   TEXT,
-      priority      TEXT NOT NULL DEFAULT 'medium',
-      status        TEXT NOT NULL DEFAULT 'todo',
-      due_date      INTEGER,
-      tags          TEXT,            -- JSON array
-      related_files TEXT,            -- JSON array of {path,name,startLine,endLine}
-      created_by    TEXT,
-      created_at    INTEGER NOT NULL,
-      updated_at    INTEGER NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_tasks_workspace ON tasks(workspace_id);
-    CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
-    CREATE INDEX IF NOT EXISTS idx_tasks_due_date ON tasks(due_date);
-  `);
+export async function ensureTaskSchema() {
+  try {
+    await query(`
+      CREATE TABLE IF NOT EXISTS tasks (
+        id            TEXT PRIMARY KEY,
+        workspace_id  TEXT,
+        title         TEXT NOT NULL,
+        description   TEXT,
+        priority      TEXT NOT NULL DEFAULT 'medium',
+        status        TEXT NOT NULL DEFAULT 'todo',
+        due_date      BIGINT,
+        tags          TEXT,
+        related_files TEXT,
+        created_by    TEXT,
+        created_at    BIGINT NOT NULL,
+        updated_at    BIGINT NOT NULL
+      )
+    `);
+    await query('CREATE INDEX IF NOT EXISTS idx_tasks_workspace ON tasks(workspace_id)');
+  } catch (err) {
+    console.warn('[TaskModel] Table creation warning:', err.message);
+  }
 }
 
-// ---- Row <-> Task mapping ---------------------------------------------
+// In-memory fallback for zero-latency operations or offline mode
+const inMemoryTasks = new Map();
+
 function rowToTask(row) {
   if (!row) return null;
   return {
@@ -40,109 +38,137 @@ function rowToTask(row) {
     description: row.description || undefined,
     priority: row.priority,
     status: row.status,
-    dueDate: row.due_date || undefined,
-    tags: row.tags ? JSON.parse(row.tags) : undefined,
-    relatedFiles: row.related_files ? JSON.parse(row.related_files) : undefined,
+    dueDate: row.due_date ? Number(row.due_date) : undefined,
+    tags: typeof row.tags === 'string' ? JSON.parse(row.tags) : row.tags || [],
+    relatedFiles: typeof row.related_files === 'string' ? JSON.parse(row.related_files) : row.related_files || [],
     createdBy: row.created_by || undefined,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    createdAt: Number(row.created_at || Date.now()),
+    updatedAt: Number(row.updated_at || Date.now()),
   };
 }
 
-// ---- Queries ------------------------------------------------------------
-const statements = {
-  insert: db.prepare(`
-    INSERT INTO tasks (
-      id, workspace_id, title, description, priority, status,
-      due_date, tags, related_files, created_by, created_at, updated_at
-    ) VALUES (
-      @id, @workspaceId, @title, @description, @priority, @status,
-      @dueDate, @tags, @relatedFiles, @createdBy, @createdAt, @updatedAt
-    )
-  `),
-  update: db.prepare(`
-    UPDATE tasks SET
-      title = @title,
-      description = @description,
-      priority = @priority,
-      status = @status,
-      due_date = @dueDate,
-      tags = @tags,
-      related_files = @relatedFiles,
-      updated_at = @updatedAt
-    WHERE id = @id
-  `),
-  delete: db.prepare(`DELETE FROM tasks WHERE id = ?`),
-  getById: db.prepare(`SELECT * FROM tasks WHERE id = ?`),
-  listByWorkspace: db.prepare(`
-    SELECT * FROM tasks WHERE workspace_id = ? ORDER BY created_at DESC
-  `),
-  listAll: db.prepare(`SELECT * FROM tasks ORDER BY created_at DESC`),
-};
+export async function listTasks(workspaceId) {
+  try {
+    let sql = 'SELECT * FROM tasks';
+    const params = [];
+    if (workspaceId) {
+      sql += ' WHERE workspace_id = $1';
+      params.push(workspaceId);
+    }
+    sql += ' ORDER BY created_at DESC';
+    const res = await query(sql, params);
+    if (res.rows && res.rows.length) {
+      return res.rows.map(rowToTask);
+    }
+  } catch (err) {
+    console.warn('[TaskModel] DB list query failed, fallback to memory:', err.message);
+  }
 
-function createTask({ workspaceId, title, description, priority = 'medium', status = 'todo', dueDate, tags, relatedFiles, createdBy }) {
+  const all = Array.from(inMemoryTasks.values());
+  if (workspaceId) return all.filter((t) => t.workspaceId === workspaceId);
+  return all;
+}
+
+export async function getTaskById(id) {
+  try {
+    const res = await query('SELECT * FROM tasks WHERE id = $1', [id]);
+    if (res.rows && res.rows[0]) return rowToTask(res.rows[0]);
+  } catch {}
+  return inMemoryTasks.get(id) || null;
+}
+
+export async function createTask(input) {
   const now = Date.now();
-  const row = {
-    id: randomUUID(),
-    workspaceId: workspaceId || null,
-    title,
-    description: description || null,
-    priority,
-    status,
-    dueDate: dueDate || null,
-    tags: tags && tags.length ? JSON.stringify(tags) : null,
-    relatedFiles: relatedFiles && relatedFiles.length ? JSON.stringify(relatedFiles) : null,
-    createdBy: createdBy || null,
+  const id = input.id || randomUUID();
+  const task = {
+    id,
+    workspaceId: input.workspaceId || null,
+    title: input.title,
+    description: input.description || null,
+    priority: input.priority || 'medium',
+    status: input.status || 'todo',
+    dueDate: input.dueDate || null,
+    tags: input.tags || [],
+    relatedFiles: input.relatedFiles || [],
+    createdBy: input.createdBy || null,
     createdAt: now,
     updatedAt: now,
   };
-  statements.insert.run(row);
-  return rowToTask(statements.getById.get(row.id));
+
+  inMemoryTasks.set(id, task);
+
+  try {
+    await query(
+      `INSERT INTO tasks (id, workspace_id, title, description, priority, status, due_date, tags, related_files, created_by, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      [
+        task.id,
+        task.workspaceId,
+        task.title,
+        task.description,
+        task.priority,
+        task.status,
+        task.dueDate,
+        JSON.stringify(task.tags),
+        JSON.stringify(task.relatedFiles),
+        task.createdBy,
+        task.createdAt,
+        task.updatedAt,
+      ]
+    );
+  } catch (err) {
+    console.warn('[TaskModel] DB insert warning, kept in memory:', err.message);
+  }
+
+  return task;
 }
 
-function updateTask(id, updates) {
-  const existing = statements.getById.get(id);
+export async function updateTask(id, updates) {
+  const existing = await getTaskById(id);
   if (!existing) return null;
 
-  const merged = {
-    id,
-    title: updates.title ?? existing.title,
-    description: (updates.description ?? (existing.description || undefined)) || null,
-    priority: updates.priority ?? existing.priority,
-    status: updates.status ?? existing.status,
-    dueDate: (updates.dueDate ?? existing.due_date) || null,
-    tags: updates.tags !== undefined
-      ? (updates.tags && updates.tags.length ? JSON.stringify(updates.tags) : null)
-      : existing.tags,
-    relatedFiles: updates.relatedFiles !== undefined
-      ? (updates.relatedFiles && updates.relatedFiles.length ? JSON.stringify(updates.relatedFiles) : null)
-      : existing.related_files,
+  const updated = {
+    ...existing,
+    ...updates,
     updatedAt: Date.now(),
   };
 
-  statements.update.run(merged);
-  return rowToTask(statements.getById.get(id));
+  inMemoryTasks.set(id, updated);
+
+  try {
+    await query(
+      `UPDATE tasks SET title = $1, description = $2, priority = $3, status = $4, due_date = $5, tags = $6, related_files = $7, updated_at = $8
+       WHERE id = $9`,
+      [
+        updated.title,
+        updated.description || null,
+        updated.priority,
+        updated.status,
+        updated.dueDate || null,
+        JSON.stringify(updated.tags || []),
+        JSON.stringify(updated.relatedFiles || []),
+        updated.updatedAt,
+        id,
+      ]
+    );
+  } catch (err) {
+    console.warn('[TaskModel] DB update warning, kept in memory:', err.message);
+  }
+
+  return updated;
 }
 
-function deleteTask(id) {
-  const existing = statements.getById.get(id);
-  if (!existing) return false;
-  statements.delete.run(id);
+export async function deleteTask(id) {
+  inMemoryTasks.delete(id);
+  try {
+    await query('DELETE FROM tasks WHERE id = $1', [id]);
+  } catch (err) {
+    console.warn('[TaskModel] DB delete warning:', err.message);
+  }
   return true;
 }
 
-function getTaskById(id) {
-  return rowToTask(statements.getById.get(id));
-}
-
-function listTasks(workspaceId) {
-  const rows = workspaceId
-    ? statements.listByWorkspace.all(workspaceId)
-    : statements.listAll.all();
-  return rows.map(rowToTask);
-}
-
-module.exports = {
+export default {
   ensureTaskSchema,
   createTask,
   updateTask,

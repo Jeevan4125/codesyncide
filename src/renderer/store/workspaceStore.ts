@@ -85,7 +85,9 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
         const api = (window as any).electronAPI;
         if (!api) return false;
         try {
-          const result = await api.readTree(path);
+          const result = api.validatePath
+            ? await api.validatePath(path)
+            : await api.readTree(path);
           return result && result.success;
         } catch {
           return false;

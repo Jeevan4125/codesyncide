@@ -19,10 +19,26 @@ import {
   MessageMetadata,
 } from "../types";
 import { sendChatMessage } from "../services/aiService";
+import {
+  executeAgentWorkflow,
+  toolRegistry,
+  type AgentMode,
+  type AgentStatus,
+  type AgentToolEvent,
+  type AgentApprovalRequest,
+} from "../services/agentService";
 import { generateId } from "../utils/formatters";
 
 const CHAT_HISTORY_KEY = "ai_chat_history";
 const CHAT_SESSIONS_KEY = "ai_chat_sessions";
+
+interface AgentTaskRecord {
+  id: string;
+  title: string;
+  timestamp: Date;
+  summary: string;
+  filesChanged: string[];
+}
 
 interface AIContextType {
   messages: ChatMessage[];
@@ -30,7 +46,23 @@ interface AIContextType {
   config: AIConfig;
   sessions: ChatHistory[];
   currentSessionId: string | null;
+  agentMode: AgentMode;
+  agentStatus: AgentStatus;
+  toolActivity: AgentToolEvent[];
+  agentHistory: AgentTaskRecord[];
+  approvalRequired: AgentApprovalRequest | null;
+  lastApprovedAction: string | null;
+  lastApprovedActionMeta: {
+    path: string;
+    action: "edit_file" | "delete_file";
+    beforeText: string;
+    afterText: string;
+  } | null;
   sendMessage: (content: string, context?: ChatContext) => Promise<void>;
+  runAgentTask: (content: string, context?: ChatContext, mode?: AgentMode, allowUnsafeDelete?: boolean) => Promise<void>;
+  approvePendingAction: () => Promise<void>;
+  rejectPendingAction: () => void;
+  undoLastApprovedAction: () => Promise<void>;
   regenerateLastMessage: () => Promise<void>;
   clearChat: () => void;
   updateConfig: (config: Partial<AIConfig>) => void;
@@ -54,17 +86,10 @@ interface AIContextType {
   duplicateSession: (sessionId: string) => void;
   getSessionById: (sessionId: string) => ChatHistory | null;
   refreshSessions: () => void;
+  setAgentMode: (mode: AgentMode) => void;
 }
 
 const AIContext = createContext<AIContextType | undefined>(undefined);
-
-export const useAI = () => {
-  const context = useContext(AIContext);
-  if (!context) {
-    throw new Error("useAI must be used within an AIProvider");
-  }
-  return context;
-};
 
 interface AIProviderProps {
   children: ReactNode;
@@ -84,6 +109,62 @@ const welcomeMessage: ChatMessage = {
   },
 };
 
+const fallbackContext: AIContextType = {
+  messages: [welcomeMessage],
+  isGenerating: false,
+  config: {
+    maxTokens: 4096,
+    temperature: 0.7,
+    model: "openai/gpt-oss-20b",
+    topP: 0.9,
+    frequencyPenalty: 0,
+    presencePenalty: 0,
+  },
+  sessions: [],
+  currentSessionId: null,
+  agentMode: "ask",
+  agentStatus: "idle",
+  toolActivity: [],
+  agentHistory: [],
+  approvalRequired: null,
+  lastApprovedAction: null,
+  lastApprovedActionMeta: null,
+  sendMessage: async () => undefined,
+  runAgentTask: async () => undefined,
+  approvePendingAction: async () => undefined,
+  rejectPendingAction: () => undefined,
+  undoLastApprovedAction: async () => undefined,
+  regenerateLastMessage: async () => undefined,
+  clearChat: () => undefined,
+  updateConfig: () => undefined,
+  setContext: () => undefined,
+  setMessages: () => undefined,
+  loadSession: () => undefined,
+  saveSession: () => undefined,
+  deleteSession: () => undefined,
+  createNewSession: () => "new-session",
+  exportChat: () => "",
+  importChat: () => undefined,
+  getMessageCount: () => 0,
+  getTokenCount: () => 0,
+  getCodeBlocks: () => [],
+  getSuggestions: () => [],
+  isContextMode: false,
+  setContextMode: () => undefined,
+  getLastAssistantMessage: () => null,
+  getLastUserMessage: () => null,
+  renameSession: () => undefined,
+  duplicateSession: () => undefined,
+  getSessionById: () => null,
+  refreshSessions: () => undefined,
+  setAgentMode: () => undefined,
+};
+
+export const useAI = () => {
+  const context = useContext(AIContext);
+  return context ?? fallbackContext;
+};
+
 export const AIProvider: React.FC<AIProviderProps> = ({
   children,
   initialConfig = {},
@@ -96,6 +177,18 @@ export const AIProvider: React.FC<AIProviderProps> = ({
   const [sessions, setSessions] = useState<ChatHistory[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [sessionTitleSet, setSessionTitleSet] = useState<boolean>(false);
+  const [agentMode, setAgentMode] = useState<AgentMode>("ask");
+  const [agentStatus, setAgentStatus] = useState<AgentStatus>("idle");
+  const [toolActivity, setToolActivity] = useState<AgentToolEvent[]>([]);
+  const [agentHistory, setAgentHistory] = useState<AgentTaskRecord[]>([]);
+  const [approvalRequired, setApprovalRequired] = useState<AgentApprovalRequest | null>(null);
+  const [lastApprovedAction, setLastApprovedAction] = useState<string | null>(null);
+  const [lastApprovedActionMeta, setLastApprovedActionMeta] = useState<{
+    path: string;
+    action: "edit_file" | "delete_file";
+    beforeText: string;
+    afterText: string;
+  } | null>(null);
 
   const [config, setConfig] = useState<AIConfig>({
     maxTokens: 4096,
@@ -268,6 +361,116 @@ export const AIProvider: React.FC<AIProviderProps> = ({
       saveSessions();
     }
   };
+
+  const pushToolEvent = useCallback((event: AgentToolEvent) => {
+    setToolActivity((prev) => [event, ...prev].slice(0, 20));
+  }, []);
+
+  const runAgentTask = useCallback(
+    async (
+      content: string,
+      chatContext?: ChatContext,
+      mode: AgentMode = agentMode,
+      allowUnsafeDelete = false,
+    ) => {
+      const hasUserMessages = messages.filter((m) => m.role === "user").length > 0;
+      const userMessage: ChatMessage = {
+        id: generateId(),
+        role: "user",
+        content,
+        timestamp: new Date(),
+        metadata: { model: mode },
+      };
+      setMessages((prev) => [...prev, userMessage]);
+
+      if (!hasUserMessages && messages.length <= 2) {
+        const title = content.length > 50 ? content.slice(0, 50) + "..." : content;
+        setSessions((prev) =>
+          prev.map((session) =>
+            session.id === currentSessionId ? { ...session, title, updatedAt: new Date() } : session,
+          ),
+        );
+        setSessionTitleSet(true);
+        saveSessions();
+      }
+
+      setToolActivity([]);
+      setApprovalRequired(null);
+      setIsGenerating(true);
+      setAgentStatus("thinking");
+
+      const assistantId = generateId();
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: assistantId,
+          role: "assistant",
+          content: "",
+          timestamp: new Date(),
+          isStreaming: true,
+          metadata: { model: mode },
+        },
+      ]);
+
+      try {
+        const executionResult = await executeAgentWorkflow(content, mode, { ...context, ...chatContext }, {
+          onStatus: setAgentStatus,
+          onToolEvent: pushToolEvent,
+          onApprovalRequired: setApprovalRequired,
+        }, allowUnsafeDelete);
+
+        setMessages((prev) => {
+          const updated = [...prev];
+          const lastIndex = updated.length - 1;
+          if (updated[lastIndex] && updated[lastIndex].id === assistantId) {
+            updated[lastIndex] = {
+              ...updated[lastIndex],
+              content: executionResult.summary,
+              isStreaming: false,
+              metadata: { model: mode, confidence: executionResult.success ? 1 : 0.4 },
+            };
+          }
+          return updated;
+        });
+
+        if (executionResult.approvalRequired) {
+          setApprovalRequired(executionResult.approvalRequired);
+        }
+
+        setAgentHistory((prev) => [
+          {
+            id: generateId(),
+            title: content.slice(0, 30) || "Agent task",
+            timestamp: new Date(),
+            summary: executionResult.summary,
+            filesChanged: executionResult.filesChanged,
+          },
+          ...prev,
+        ].slice(0, 12));
+
+        setAgentStatus(executionResult.status);
+        saveSession();
+      } catch (error: any) {
+        setAgentStatus("failed");
+        setMessages((prev) => {
+          const updated = [...prev];
+          const lastIndex = updated.length - 1;
+          if (updated[lastIndex] && updated[lastIndex].id === assistantId) {
+            updated[lastIndex] = {
+              ...updated[lastIndex],
+              content: `❌ ${error.message || "Agent task failed."}`,
+              isStreaming: false,
+              error: true,
+            };
+          }
+          return updated;
+        });
+      } finally {
+        setIsGenerating(false);
+      }
+    },
+    [agentMode, context, currentSessionId, messages, pushToolEvent, saveSession],
+  );
 
   const sendMessage = useCallback(
     async (content: string, chatContext?: ChatContext) => {
@@ -544,13 +747,102 @@ export const AIProvider: React.FC<AIProviderProps> = ({
     return userMessages[userMessages.length - 1] || null;
   }, [messages]);
 
+  const approvePendingAction = useCallback(async () => {
+    if (!approvalRequired) return;
+
+    const details = approvalRequired.details ? JSON.parse(approvalRequired.details) : null;
+    setApprovalRequired(null);
+
+    const approvedAction = details?.path || approvalRequired.action || "agent action";
+    setLastApprovedAction(approvedAction);
+    setLastApprovedActionMeta(
+      details && typeof details.path === "string"
+        ? {
+            path: details.path,
+            action: details.action === "delete_file" ? "delete_file" : "edit_file",
+            beforeText: typeof details.beforeText === "string" ? details.beforeText : "",
+            afterText: typeof details.afterText === "string" ? details.afterText : "",
+          }
+        : null,
+    );
+
+    if (details?.action === "delete_file" && details?.path) {
+      const deleteTool = toolRegistry.find((tool) => tool.name === "delete_file");
+      await deleteTool?.execute({ path: details.path });
+    }
+
+    if (details?.action === "edit_file" && details?.path) {
+      const patchTool = toolRegistry.find((tool) => tool.name === "edit_file");
+      if (patchTool && typeof details.beforeText === "string" && typeof details.afterText === "string") {
+        await patchTool.execute({
+          path: details.path,
+          oldText: details.beforeText,
+          newText: details.afterText,
+        });
+      }
+    }
+
+    setAgentStatus("completed");
+    const approvedEvent: AgentToolEvent = {
+      id: `approved-${Date.now()}`,
+      tool: "approval",
+      summary: `Approved: ${approvedAction}`,
+      status: "completed",
+      createdAt: Date.now(),
+    };
+    setToolActivity((prev) => [approvedEvent, ...prev].slice(0, 20));
+  }, [approvalRequired, context, agentMode, runAgentTask]);
+
+  const rejectPendingAction = useCallback(() => {
+    setApprovalRequired(null);
+    setLastApprovedAction(null);
+    setLastApprovedActionMeta(null);
+    setAgentStatus("cancelled");
+  }, []);
+
+  const undoLastApprovedAction = useCallback(async () => {
+    if (!lastApprovedActionMeta) return;
+
+    const patchTool = toolRegistry.find((tool) => tool.name === "edit_file");
+    if (lastApprovedActionMeta.action === "edit_file" && patchTool) {
+      await patchTool.execute({
+        path: lastApprovedActionMeta.path,
+        oldText: lastApprovedActionMeta.afterText,
+        newText: lastApprovedActionMeta.beforeText,
+      });
+    }
+
+    setLastApprovedAction(null);
+    setLastApprovedActionMeta(null);
+    setAgentStatus("cancelled");
+    const undoEvent: AgentToolEvent = {
+      id: `undo-${Date.now()}`,
+      tool: "undo",
+      summary: `Undo completed for ${lastApprovedAction}`,
+      status: "completed",
+      createdAt: Date.now(),
+    };
+    setToolActivity((prev) => [undoEvent, ...prev].slice(0, 20));
+  }, [lastApprovedAction, lastApprovedActionMeta]);
+
   const value = {
     messages,
     isGenerating,
     config,
     sessions,
     currentSessionId,
+    agentMode,
+    agentStatus,
+    toolActivity,
+    agentHistory,
+    approvalRequired,
+    lastApprovedAction,
+    lastApprovedActionMeta,
     sendMessage,
+    runAgentTask,
+    approvePendingAction,
+    rejectPendingAction,
+    undoLastApprovedAction,
     regenerateLastMessage,
     clearChat,
     updateConfig,
@@ -574,6 +866,7 @@ export const AIProvider: React.FC<AIProviderProps> = ({
     duplicateSession,
     getSessionById,
     refreshSessions,
+    setAgentMode,
   };
 
   return <AIContext.Provider value={value}>{children}</AIContext.Provider>;

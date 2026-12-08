@@ -2,7 +2,11 @@
 import { io, Socket } from 'socket.io-client';
 import { useAnalyticsStore } from '../store/analyticsStore';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const getRawServerUrl = () => {
+  const url = (import.meta.env.VITE_API_URL as string) || 'http://localhost:5000';
+  return url.replace(/\/+$/, '').replace(/\/api$/, '');
+};
+const API_BASE = `${getRawServerUrl()}/api`;
 
 // Adjust this to however your app resolves "the currently open project" —
 // e.g. an Electron IPC call, a router param, or a workspace context.
@@ -86,7 +90,7 @@ class AnalyticsService {
 
     setConnectionStatus('connecting');
     const token = await getAuthToken();
-    this.socket = io(API_BASE, {
+    this.socket = io(getRawServerUrl(), {
       auth: { token },
       transports: ['websocket'],
     });
@@ -115,7 +119,7 @@ class AnalyticsService {
 
   private async request(path: string, options: RequestInit = {}) {
     const token = await getAuthToken();
-    const res = await fetch(`${API_BASE}/api/analytics${path}`, {
+    const res = await fetch(`${API_BASE}/analytics${path}`, {
       ...options,
       headers: {
         'Content-Type': 'application/json',

@@ -7,17 +7,112 @@
 // Store the editor instance
 let storedEditor: any = null;
 let storedMonaco: any = null;
+let storedDiffEditor: any = null;
 let searchPanelToggleCallback: ((open: boolean) => void) | null = null;
+const mountedEditors = new Map<any, any>();
+const lastEditLocations = new WeakMap<any, Map<string, { lineNumber: number; column: number }>>();
+const lastDiffNavigationLines = new WeakMap<any, number>();
 
 // Set the editor instance (called from EditorPanel)
 export const setActiveEditor = (editor: any, monaco: any) => {
+  if (storedDiffEditor && editor !== storedDiffEditor.getModifiedEditor?.()) {
+    storedDiffEditor = null;
+  }
   storedEditor = editor;
   storedMonaco = monaco;
+  if (editor) {
+    mountedEditors.set(editor, monaco);
+  }
   if (typeof window !== 'undefined') {
     (window as any).__activeEditor = editor;
     (window as any).__monaco = monaco;
   }
-  console.log('✅ Editor stored globally');
+};
+
+export const setActiveDiffEditor = (diffEditor: any, monaco: any) => {
+  storedDiffEditor = diffEditor;
+  const modifiedEditor = diffEditor?.getModifiedEditor?.();
+  if (modifiedEditor) setActiveEditor(modifiedEditor, monaco);
+};
+
+export const unregisterEditor = (editor: any) => {
+  mountedEditors.delete(editor);
+  if (storedDiffEditor?.getModifiedEditor?.() === editor) {
+    storedDiffEditor = null;
+  }
+  if (storedEditor !== editor) return;
+
+  const nextEditor = Array.from(mountedEditors.keys()).pop() ?? null;
+  setActiveEditor(nextEditor, nextEditor ? mountedEditors.get(nextEditor) : null);
+};
+
+export const focusOtherEditor = (): boolean => {
+  const editors = Array.from(mountedEditors.keys()).filter(
+    (editor) => editor && typeof editor.getModel === 'function' && editor.getModel()
+  );
+  const activeEditor = getEditorInstance();
+  if (editors.length < 2) return false;
+
+  const currentIndex = editors.indexOf(activeEditor);
+  const nextEditor = editors[(currentIndex + 1 + editors.length) % editors.length];
+  nextEditor.focus();
+  setActiveEditor(nextEditor, mountedEditors.get(nextEditor));
+  return true;
+};
+
+export const recordLastEditLocation = (editor: any) => {
+  const model = editor?.getModel?.();
+  const position = editor?.getPosition?.();
+  if (!model || !position) return;
+
+  const locations = lastEditLocations.get(editor) ?? new Map();
+  locations.set(model.uri.toString(), position);
+  lastEditLocations.set(editor, locations);
+};
+
+export const goToLastEditLocation = (): boolean => {
+  const editor = getEditorInstance();
+  const model = editor?.getModel?.();
+  const position = model
+    ? lastEditLocations.get(editor)?.get(model.uri.toString())
+    : undefined;
+  if (!editor || !model || !position) return false;
+
+  editor.setPosition(position);
+  editor.revealPositionInCenter(position);
+  editor.focus();
+  return true;
+};
+
+export const navigateDiffChange = (direction: -1 | 1): boolean => {
+  const diffEditor = storedDiffEditor;
+  const modifiedEditor = diffEditor?.getModifiedEditor?.();
+  const model = modifiedEditor?.getModel?.();
+  const changes = diffEditor?.getLineChanges?.();
+  if (!modifiedEditor || !model || !changes?.length) return false;
+
+  const position = modifiedEditor.getPosition();
+  const currentLine = position?.lineNumber ?? 1;
+  const lastNavigatedLine = lastDiffNavigationLines.get(diffEditor);
+  const repeatedNavigation = lastNavigatedLine === currentLine;
+  const changeLine = (change: any) => Math.min(
+    model.getLineCount(),
+    Math.max(
+      1,
+      change.modifiedStartLineNumber ||
+        change.modifiedEndLineNumber ||
+        change.originalStartLineNumber,
+    ),
+  );
+  const target = direction === 1
+    ? changes.find((change: any) => changeLine(change) > currentLine || (!repeatedNavigation && changeLine(change) === currentLine)) ?? changes[0]
+    : [...changes].reverse().find((change: any) => changeLine(change) < currentLine || (!repeatedNavigation && changeLine(change) === currentLine)) ?? changes[changes.length - 1];
+  const lineNumber = changeLine(target);
+  lastDiffNavigationLines.set(diffEditor, lineNumber);
+  modifiedEditor.revealLineInCenter(lineNumber);
+  modifiedEditor.setPosition({ lineNumber, column: 1 });
+  modifiedEditor.focus();
+  return true;
 };
 
 // Register callback for toggling search panel

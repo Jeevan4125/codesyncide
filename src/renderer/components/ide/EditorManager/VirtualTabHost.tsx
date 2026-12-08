@@ -9,7 +9,7 @@ import React, {
   useImperativeHandle,
   useLayoutEffect,
 } from "react";
-import { X, Settings as SettingsIcon, FileJson, UserCircle, Keyboard, Search, Circle } from "lucide-react";
+import { X, Settings as SettingsIcon, FileJson, UserCircle, Keyboard, Search, Circle, Network, Blocks, Terminal as TerminalIcon } from "lucide-react";
 import EditorPanel, { OpenFile, type EditorPanelHandle, type RecentFile } from "../EditorPanel";
 import { EditorTabManager, EditorPageId } from "./EditorTabManager";
 import { SettingsEditor, SettingsJsonEditor } from "../../../modules/settings";
@@ -21,9 +21,18 @@ import {
 import { SplitDirection, SplitViewManager, unsplitEditor, setSplitRatio } from "./SplitViewManager";
 import { Splitter } from "./Splitter";
 import type { FileTreeNode } from "../../../electron.d";
+import ApiTraffic from "../ApiTraffic";
+import ExtensionsManager from "../../../modules/extensions/components/ExtensionsManager";
+import { useTerminalStore } from "../../../store/terminalStore";
 
 type VirtualTabId =
-  | "keybindings.json";
+  | "settings"
+  | "profiles"
+  | "keyboardShortcuts"
+  | "keybindings.json"
+  | "apiTraffic"
+  | "extensions"
+  | "terminal";
 
 interface VirtualTab {
   id: VirtualTabId;
@@ -32,10 +41,40 @@ interface VirtualTab {
 }
 
 const VIRTUAL_TABS: Record<VirtualTabId, VirtualTab> = {
+  settings: {
+    id: "settings",
+    title: "Settings",
+    icon: <SettingsIcon size={13} />,
+  },
+  profiles: {
+    id: "profiles",
+    title: "Profiles",
+    icon: <UserCircle size={13} />,
+  },
+  keyboardShortcuts: {
+    id: "keyboardShortcuts",
+    title: "Keyboard Shortcuts",
+    icon: <Keyboard size={13} />,
+  },
   "keybindings.json": {
     id: "keybindings.json",
     title: "keybindings.json",
     icon: <FileJson size={13} className="text-[#cbcb41]" />,
+  },
+  apiTraffic: {
+    id: "apiTraffic",
+    title: "API Traffic",
+    icon: <Network size={13} className="text-cyan-300" />,
+  },
+  extensions: {
+    id: "extensions",
+    title: "Extensions",
+    icon: <Blocks size={13} />,
+  },
+  terminal: {
+    id: "terminal",
+    title: "Terminal",
+    icon: <TerminalIcon size={13} className="text-emerald-400" />,
   },
 };
 
@@ -49,7 +88,7 @@ interface VirtualTabHostProps {
   onCloseTab: (id: string) => void;
   onContentChange: (id: string, content: string) => void;
   onSave: (id: string) => void;
-  onReorderTabs?: (fromIndex: number, toIndex: number) => void;
+  onReorderTabs?: (fromId: string, toId: string) => void;
   onFormattingError?: (filePath: string, message: string) => void;
   onFileNavigate?: (path: string) => void;
   onFolderNavigate?: (path: string) => void;
@@ -66,10 +105,15 @@ interface VirtualTabHostProps {
   onAddFileToChat?: (path: string) => void;
   onFindFileReferences?: (path: string) => void;
   workspaceRoot?: string;
+  collaborationSession?: {
+    roomId: string;
+    role: "owner" | "editor" | "viewer";
+  } | null;
 
   // VirtualTabHost specific
   splitDirection?: SplitDirection;
   onNewFile?: () => void;
+  onCreateUntitledFile?: () => void;
   onOpenFolder?: () => void;
   onAskAI?: () => void;
   onCloneRepository?: () => void;
@@ -82,15 +126,6 @@ interface VirtualTabHostProps {
 
   // ===== NEW: Callback for opening settings.json as a normal file =====
   onOpenSettingsJson?: () => void;
-
-  // ===== NEW: Callback for opening Settings Editor as a normal file =====
-  onOpenSettings?: () => void;
-
-  // ===== NEW: Callback for opening Profiles Editor as a normal file =====
-  onOpenProfiles?: () => void;
-
-  // ===== NEW: Callback for opening Keyboard Shortcuts Editor as a normal file =====
-  onOpenKeyboardShortcuts?: () => void;
 
   // ===== NEW: Breakpoint callback =====
   onBreakpointsChange?: (filePath: string, lines: number[]) => void;
@@ -121,6 +156,21 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
   const [activeVirtualTab, setActiveVirtualTab] = useState<VirtualTabId | null>(
     null,
   );
+  const [terminalTabActive, setTerminalTabActive] = useState(false);
+  const {
+    terminals,
+    activeEditorTerminalId,
+    setActiveEditorTerminal,
+    moveTerminal,
+  } = useTerminalStore();
+  const editorTerminals = React.useMemo(
+    () => terminals.filter((terminal) => terminal.placement === "editor"),
+    [terminals],
+  );
+  const [editorTabOrder, setEditorTabOrder] = useState<string[]>(() => [
+    ...props.openFiles.map((file) => `file:${file.id}`),
+    ...editorTerminals.map((terminal) => `terminal:${terminal.id}`),
+  ]);
 
   // We need two refs to handle splitting
   const editorPanelRef = useRef<EditorPanelHandle | null>(null);
@@ -155,6 +205,35 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
   );
   // FIX: Start empty
   const [secondaryTabIds, setSecondaryTabIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    const availableKeys = [
+      ...primaryTabIds.map((id) => `file:${id}`),
+      ...editorTerminals.map((terminal) => `terminal:${terminal.id}`),
+    ];
+    setEditorTabOrder((current) => {
+      const next = [
+      ...current.filter((key) => availableKeys.includes(key)),
+      ...availableKeys.filter((key) => !current.includes(key)),
+      ];
+      return next.length === current.length && next.every((key, index) => key === current[index])
+        ? current
+        : next;
+    });
+  }, [primaryTabIds, editorTerminals]);
+
+  const reorderEditorTabs = useCallback((fromKey: string, toKey: string) => {
+    setEditorTabOrder((current) => {
+      const fromIndex = current.indexOf(fromKey);
+      if (fromIndex < 0) return current;
+      const next = [...current];
+      const [moved] = next.splice(fromIndex, 1);
+      const targetIndex = toKey ? next.indexOf(toKey) : next.length;
+      if (toKey && targetIndex < 0) return current;
+      next.splice(targetIndex, 0, moved);
+      return next;
+    });
+  }, []);
 
   const isSplit = !!props.splitDirection && props.splitDirection !== "none";
   const prevIsSplitRef = useRef(isSplit);
@@ -204,6 +283,33 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
       );
     }
   }, [props.activeFileId]);
+
+  useEffect(() => {
+    const openFileIds = new Set(props.openFiles.map((file) => file.id));
+
+    // In the normal editor, the global openFiles collection is the complete
+    // tab strip. Keep the pane list synchronized with it so restored sessions
+    // render every tab instead of only the active file.
+    if (!isSplit) {
+      const nextIds = props.openFiles.map((file) => file.id);
+      setPrimaryTabIds((current) =>
+        current.length === nextIds.length && current.every((id, index) => id === nextIds[index])
+          ? current
+          : nextIds,
+      );
+      setPrimaryActiveId((current) => current === props.activeFileId ? current : props.activeFileId);
+      return;
+    }
+
+    setPrimaryTabIds((prev) => {
+      const next = prev.filter((id) => openFileIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+    setSecondaryTabIds((prev) => {
+      const next = prev.filter((id) => openFileIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [props.openFiles, props.activeFileId, isSplit]);
 
   // FIX: Use useLayoutEffect instead of useEffect to seed the split BEFORE browser paints
   useLayoutEffect(() => {
@@ -357,7 +463,7 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
       setPrimaryActiveId((cur) =>
         cur && nextIds.includes(cur) ? cur : nextIds[nextIds.length - 1] ?? null,
       );
-      return nextIds;
+      return nextIds.length === prevIds.length ? prevIds : nextIds;
     });
 
     setSecondaryTabIds((prevIds) => {
@@ -365,7 +471,7 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
       setSecondaryActiveId((cur) =>
         cur && nextIds.includes(cur) ? cur : nextIds[nextIds.length - 1] ?? null,
       );
-      return nextIds;
+      return nextIds.length === prevIds.length ? prevIds : nextIds;
     });
   }, [props.openFiles]);
 
@@ -485,18 +591,32 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
   }, []);
 
   useEffect(() => {
+    return EditorTabManager.subscribeActive((pageId) => {
+      if (pageId === null) {
+        setActiveVirtualTab(null);
+        setTerminalTabActive(false);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
     const supported: Partial<Record<EditorPageId, VirtualTabId | null>> = {
+      settings: "settings",
+      profiles: "profiles",
+      keyboardShortcuts: "keyboardShortcuts",
       "keybindings.json": "keybindings.json",
-      extensions: null,
+      extensions: "extensions",
       snippets: null,
       tasks: null,
       themes: null,
+      apiTraffic: "apiTraffic",
+      terminal: "terminal",
     };
 
     if (!hasInitializedTabsRef.current) {
-      const lastRequest = EditorTabManager.getLastRequest();
-      if (lastRequest) {
-        const target = supported[lastRequest.pageId];
+      const pendingRequest = EditorTabManager.consumePendingRequest();
+      if (pendingRequest) {
+        const target = supported[pendingRequest.pageId];
         if (target) {
           openVirtual(target);
           hasInitializedTabsRef.current = true;
@@ -516,19 +636,45 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
 
   const closeVirtualTab = useCallback(
     (id: VirtualTabId) => {
-      setOpenVirtualTabs((prev) => prev.filter((t) => t !== id));
-      setActiveVirtualTab((current) => {
-        if (current !== id) return current;
-        const remaining = openVirtualTabs.filter((t) => t !== id);
-        return remaining.length > 0 ? remaining[remaining.length - 1] : null;
-      });
+      const remaining = openVirtualTabs.filter((tabId) => tabId !== id);
+      const next = activeVirtualTab === id
+        ? remaining[remaining.length - 1] ?? null
+        : activeVirtualTab;
+      setOpenVirtualTabs(remaining);
+      setActiveVirtualTab(next);
+      if (EditorTabManager.isEditorActive(id)) EditorTabManager.setActiveEditor(next);
     },
-    [openVirtualTabs],
+    [activeVirtualTab, openVirtualTabs],
   );
+
+  useEffect(() => {
+    const handleMoveTerminalToEditor = (event: Event) => {
+      const terminalId = (event as CustomEvent<{ terminalId?: string }>).detail?.terminalId;
+      if (terminalId) {
+        moveTerminal(terminalId, "editor");
+        setActiveEditorTerminal(terminalId);
+      }
+      EditorTabManager.setActiveEditor(null);
+      setActiveVirtualTab("terminal");
+      setTerminalTabActive(true);
+    };
+    const handleMoveTerminalToPanel = () => {
+      setTerminalTabActive(false);
+      setActiveVirtualTab(null);
+    };
+    window.addEventListener("terminal:move-to-editor", handleMoveTerminalToEditor);
+    window.addEventListener("terminal:move-to-panel", handleMoveTerminalToPanel);
+    return () => {
+      window.removeEventListener("terminal:move-to-editor", handleMoveTerminalToEditor);
+      window.removeEventListener("terminal:move-to-panel", handleMoveTerminalToPanel);
+    };
+  }, [moveTerminal, setActiveEditorTerminal]);
 
   const handleSelectRealTab = useCallback(
     (fileId: string) => {
       setActiveVirtualTab(null);
+      setTerminalTabActive(false);
+      EditorTabManager.setActiveEditor(null);
       props.onSelectTab(fileId);
     },
     [props],
@@ -537,33 +683,23 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
   const handleOpenSettingsJson = useCallback(() => {
     if (props.onOpenSettingsJson) {
       props.onOpenSettingsJson();
-    }
-  }, [props]);
-
-  const handleOpenSettings = useCallback(() => {
-    if (props.onOpenSettings) {
-      props.onOpenSettings();
-    }
-  }, [props]);
-
-  const handleOpenProfiles = useCallback(() => {
-    if (props.onOpenProfiles) {
-      props.onOpenProfiles();
-    }
-  }, [props]);
-
-  const handleOpenKeyboardShortcuts = useCallback(() => {
-    if (props.onOpenKeyboardShortcuts) {
-      props.onOpenKeyboardShortcuts();
+      setActiveVirtualTab(null);
+      setTerminalTabActive(false);
+      EditorTabManager.setActiveEditor(null);
     }
   }, [props]);
 
   const handlePrimarySelectTab = useCallback(
     (id: string) => {
-      setPrimaryActiveId(id);
+      setActiveVirtualTab(null);
+      setTerminalTabActive(false);
+      EditorTabManager.setActiveEditor(null);
+      if (isSplit) {
+        setPrimaryActiveId(id);
+      }
       props.onSelectTab(id);
     },
-    [props],
+    [isSplit, props.onSelectTab],
   );
 
   const handleSecondarySelectTab = useCallback((id: string) => {
@@ -646,28 +782,24 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
     }, 200);
   }, [isSplit, props.activeFileId]);
 
-  const showingVirtualTab = activeVirtualTab !== null;
+  const showingVirtualTab = activeVirtualTab !== null && activeVirtualTab !== "terminal";
 
   // 1. Render Virtual keybindings.json page
   if (showingVirtualTab) {
     return (
       <div
-        className="h-full flex flex-col"
+        className="h-full flex flex-col bg-background text-primary"
         style={{
-          background: "rgba(30, 30, 30, 0.85)",
           backdropFilter: "blur(8px)",
           borderRadius: "12px",
           margin: 0,
           border: "1px solid var(--vsc-side-bar-border)",
-          boxShadow: "0 4px 24px rgba(0, 0, 0, 0.08), 0 1px 4px rgba(0, 0, 0, 0.04)",
           overflow: "hidden",
-          color: "var(--vsc-foreground)",
         }}
       >
         <div
           className="flex items-center overflow-x-auto flex-shrink-0 scrollbar-thin px-2 py-1.5 gap-0.5"
           style={{
-            background: "rgba(30, 30, 30, 0.3)",
             backdropFilter: "blur(4px)",
             borderBottom: "1px solid var(--vsc-side-bar-border)",
           }}
@@ -675,7 +807,15 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
           {props.openFiles.map((file: OpenFile) => (
             <div
               key={file.id}
-              onClick={() => handleSelectRealTab(file.id)}
+              onMouseDown={(event) => {
+                if (event.button === 0) {
+                  handleSelectRealTab(file.id);
+                }
+              }}
+              onClick={(event) => {
+                event.stopPropagation();
+                handleSelectRealTab(file.id);
+              }}
               className="group flex items-center gap-1.5 px-3 py-1 text-xs cursor-pointer select-none flex-shrink-0 transition-all duration-150 rounded-md text-secondary hover:bg-btn-hover/30 hover:text-primary"
               style={{ background: "transparent" }}
               title={file.path}
@@ -703,16 +843,15 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
             return (
               <div
                 key={tabId}
-                onClick={() => setActiveVirtualTab(tabId)}
+                onClick={() => {
+                  setActiveVirtualTab(tabId);
+                  EditorTabManager.setActiveEditor(tabId);
+                }}
                 className={`group flex items-center gap-1.5 px-3 py-1 text-xs cursor-pointer select-none flex-shrink-0 transition-all duration-150 rounded-md ${
                   isActive
                     ? 'bg-white/10 text-primary'
                     : 'text-secondary hover:bg-btn-hover/30 hover:text-primary'
                 }`}
-                style={{
-                  backdropFilter: isActive ? "blur(4px)" : "none",
-                  background: isActive ? "rgba(255, 255, 255, 0.08)" : "transparent",
-                }}
                 title={tab.title}
               >
                 {tab.icon}
@@ -735,8 +874,18 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
         </div>
 
         <div className="flex-1 overflow-hidden">
-          {activeVirtualTab === "keybindings.json" ? (
+          {activeVirtualTab === "settings" ? (
+            <SettingsEditor onOpenJson={handleOpenSettingsJson} />
+          ) : activeVirtualTab === "profiles" ? (
+            <ProfilesEditor />
+          ) : activeVirtualTab === "keyboardShortcuts" ? (
+            <KeyboardShortcutsEditor onOpenJson={() => EditorTabManager.openEditor("keybindings.json")} />
+          ) : activeVirtualTab === "keybindings.json" ? (
             <ShortcutJsonEditor />
+          ) : activeVirtualTab === "apiTraffic" ? (
+            <ApiTraffic workspacePath={props.workspaceRoot || null} onClose={() => closeVirtualTab("apiTraffic")} />
+          ) : activeVirtualTab === "extensions" ? (
+            <ExtensionsManager workspacePath={props.workspaceRoot || null} />
           ) : (
             <div className="p-4 text-secondary">Unknown virtual tab</div>
           )}
@@ -762,6 +911,7 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
     workspaceName: props.workspaceName,
     recentFiles: props.recentFiles,
     onNewFile: props.onNewFile,
+    onCreateUntitledFile: props.onCreateUntitledFile,
     onOpenFolder: props.onOpenFolder,
     onAskAI: props.onAskAI,
     onCloneRepository: props.onCloneRepository,
@@ -779,11 +929,63 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
     onAddFileToChat: props.onAddFileToChat,
     onFindFileReferences: props.onFindFileReferences,
     workspaceRoot: props.workspaceRoot,
+    collaborationSession: props.collaborationSession,
+    terminalTabOpen: editorTerminals.length > 0,
+    terminalTabActive: terminalTabActive && editorTerminals.length > 0,
+    activeEditorTerminalId,
+    terminalSessions: editorTerminals,
+    tabOrder: editorTabOrder,
+    onReorderEditorTabs: reorderEditorTabs,
+    onSelectTerminalTab: (id: string) => {
+      setActiveEditorTerminal(id);
+      setActiveVirtualTab("terminal");
+      setTerminalTabActive(true);
+      EditorTabManager.setActiveEditor(null);
+    },
+    onCloseTerminalTab: (id: string) => {
+      moveTerminal(id, "panel");
+      window.dispatchEvent(new CustomEvent("terminal:move-to-panel", { detail: { terminalId: id } }));
+    },
   };
 
   // 2. Render Normal / Split Editor Panels
   return (
     <div className="h-full flex flex-col bg-background">
+      {openVirtualTabs.some((tabId) => tabId !== "terminal") && (
+        <div className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border bg-topbar px-2 py-1">
+          {openVirtualTabs.filter((tabId) => tabId !== "terminal").map((tabId) => {
+            const tab = VIRTUAL_TABS[tabId];
+            return (
+              <div
+                key={tabId}
+                role="tab"
+                aria-selected="false"
+                onClick={() => {
+                  setActiveVirtualTab(tabId);
+                  EditorTabManager.setActiveEditor(tabId);
+                }}
+                className="group flex shrink-0 cursor-pointer items-center gap-1.5 rounded px-3 py-1 text-xs text-secondary transition-colors hover:bg-btn-hover hover:text-primary"
+                title={tab.title}
+              >
+                {tab.icon}
+                <span>{tab.title}</span>
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    closeVirtualTab(tabId);
+                  }}
+                  className="rounded p-0.5 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-btn-hover"
+                  title={`Close ${tab.title}`}
+                  aria-label={`Close ${tab.title}`}
+                >
+                  <X size={10} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
       <div
         className={`flex-1 min-h-0 flex ${
           props.splitDirection === "right"
@@ -800,10 +1002,10 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
         >
           <EditorPanel
             // FIX: Add key to force re-render when split state changes
-            key={`primary-${isSplit ? 'split' : 'single'}-${primaryActiveId || 'none'}`}
+            key={`primary-${isSplit ? 'split' : 'single'}-${(isSplit ? primaryActiveId : props.activeFileId) || 'none'}`}
             {...editorPanelCommonProps}
             visibleFileIds={primaryTabIds}
-            activeFileId={primaryActiveId}
+            activeFileId={isSplit ? primaryActiveId : props.activeFileId}
             onSelectTab={handlePrimarySelectTab}
             onCloseTab={handlePrimaryCloseTab}
             ref={editorPanelRef}
@@ -836,6 +1038,10 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
             </button>
             <EditorPanel
               {...editorPanelCommonProps}
+              terminalTabOpen={false}
+              terminalTabActive={false}
+              onSelectTerminalTab={undefined}
+              onCloseTerminalTab={undefined}
               visibleFileIds={secondaryTabIds}
               activeFileId={secondaryActiveId}
               onSelectTab={handleSecondarySelectTab}
@@ -846,54 +1052,10 @@ const VirtualTabHost = forwardRef<EditorPanelHandle, VirtualTabHostProps>((props
         )}
       </div>
 
-      {/* Virtual Tab Chips at the bottom */}
-      {openVirtualTabs.length > 0 && (
-        <VirtualTabChips
-          tabs={openVirtualTabs}
-          onSelect={setActiveVirtualTab}
-          onClose={closeVirtualTab}
-        />
-      )}
     </div>
   );
 });
 
 VirtualTabHost.displayName = "VirtualTabHost";
-
-const VirtualTabChips: React.FC<{
-  tabs: VirtualTabId[];
-  onSelect: (id: VirtualTabId) => void;
-  onClose: (id: VirtualTabId) => void;
-}> = ({ tabs, onSelect, onClose }) => {
-  return (
-    <div className="flex items-center gap-1.5 px-2 py-1 bg-[#1e1e1e] border-t border-border flex-shrink-0">
-      <span className="text-[10px] uppercase tracking-wide text-secondary/60 px-1">
-        Open
-      </span>
-      {tabs.map((tabId) => {
-        const tab = VIRTUAL_TABS[tabId];
-        return (
-          <button
-            key={tabId}
-            onClick={() => onSelect(tabId)}
-            className="group flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] text-secondary hover:bg-btn-hover hover:text-primary transition-colors duration-100"
-          >
-            {tab.icon}
-            {tab.title}
-            <span
-              onClick={(e) => {
-                e.stopPropagation();
-                onClose(tabId);
-              }}
-              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-btn-hover"
-            >
-              <X size={10} />
-            </span>
-          </button>
-        );
-      })}
-    </div>
-  );
-};
 
 export default VirtualTabHost;

@@ -1,7 +1,6 @@
 import React, { useRef, useState } from "react";
 import {
   ChevronRight,
-  Folder,
   File,
   Code,
   Braces,
@@ -15,10 +14,10 @@ import {
   Tag,
   Box,
   Type,
-  Image as ImageIcon,
-  FileImage,
 } from "lucide-react";
 import { BreadcrumbItem as BreadcrumbItemType } from "../../modules/breadcrumb/types";
+import { getFileIcon, getFolderIcon } from "../../utils/fileIcons";
+import { useIconThemeId } from "../../modules/theme-manager";
 
 interface BreadcrumbItemProps {
   item: BreadcrumbItemType;
@@ -49,17 +48,11 @@ const BreadcrumbItem: React.FC<BreadcrumbItemProps> = ({
   hasDropdown = false,
   onPathSegmentClick,
 }) => {
+  const iconThemeId = useIconThemeId();
   const [isHovered, setIsHovered] = useState(false);
   const itemRef = useRef<HTMLDivElement>(null);
 
   const isPathSegment = item.type === "workspace" || item.type === "folder" || item.type === "file";
-
-  // Check if it's an image file
-  const isImageFile = (name: string) => {
-    const imageExtensions = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico', '.avif'];
-    const ext = name.toLowerCase().substring(name.lastIndexOf('.'));
-    return imageExtensions.includes(ext);
-  };
 
   const getIcon = () => {
     const iconProps = {
@@ -71,13 +64,9 @@ const BreadcrumbItem: React.FC<BreadcrumbItemProps> = ({
       case "workspace":
         return <Package {...iconProps} />;
       case "folder":
-        return <Folder {...iconProps} />;
+        return getFolderIcon(item.label, isActive, iconThemeId);
       case "file":
-        // Check if it's an image file
-        if (isImageFile(item.label)) {
-          return <FileImage {...iconProps} className={`flex-shrink-0 ${isActive ? "text-blue-400" : "text-blue-400/70"}`} />;
-        }
-        return <File {...iconProps} />;
+        return getFileIcon(item.label, iconThemeId);
       case "class":
         return <Braces {...iconProps} />;
       case "interface":

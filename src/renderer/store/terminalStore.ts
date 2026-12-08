@@ -4,6 +4,9 @@ import { persist } from 'zustand/middleware';
 export type TerminalProfile = 'pwsh' | 'powershell' | 'cmd' | 'bash' | 'zsh';
 export type PanelTab = 'terminal' | 'problems' | 'output' | 'debug' | 'ports';
 export type TerminalStatus = 'running' | 'exited' | 'starting' | 'stopping' | 'error';
+export type TerminalIcon = 'terminal' | 'code' | 'cpu' | 'database';
+export type TerminalColor = 'default' | 'red' | 'orange' | 'yellow' | 'green' | 'blue' | 'purple';
+export type TerminalPlacement = 'panel' | 'editor';
 
 export interface TerminalSession {
   id: string;
@@ -11,6 +14,7 @@ export interface TerminalSession {
   profile: TerminalProfile;
   status: TerminalStatus;
   currentPath?: string;
+  workspacePath?: string | null;
   pid?: number;
   cwd?: string;
   exitCode?: number;
@@ -18,6 +22,10 @@ export interface TerminalSession {
   isPinned?: boolean;
   parentId?: string; // For split terminals
   layout?: 'horizontal' | 'vertical';
+  color?: TerminalColor;
+  icon?: TerminalIcon;
+  sizeToContent?: boolean;
+  placement?: TerminalPlacement;
 }
 
 export interface TerminalLayout {
@@ -33,6 +41,7 @@ interface TerminalStore {
   // Terminal state
   terminals: TerminalSession[];
   activeTerminalId: string | null;
+  activeEditorTerminalId: string | null;
   selectedProfile: TerminalProfile;
   
   // Panel state
@@ -57,9 +66,19 @@ interface TerminalStore {
   };
   
   // Terminal Actions
-  addTerminal: (profile?: TerminalProfile, cwd?: string, parentId?: string) => string;
+  addTerminal: (
+    profile?: TerminalProfile,
+    cwd?: string,
+    parentId?: string,
+    workspacePath?: string | null,
+    placement?: TerminalPlacement,
+  ) => string;
+  ensureTerminal: (cwd?: string) => string;
+  ensureWorkspaceTerminal: (workspacePath: string | null) => string;
   closeTerminal: (id: string) => void;
   setActiveTerminal: (id: string) => void;
+  setActiveEditorTerminal: (id: string) => void;
+  moveTerminal: (id: string, placement: TerminalPlacement) => void;
   killTerminal: (id: string) => void;
   clearTerminal: (id: string) => void;
   splitTerminal: (sourceId?: string, direction?: 'horizontal' | 'vertical') => void;
@@ -71,6 +90,10 @@ interface TerminalStore {
   updateTerminalCwd: (id: string, cwd: string) => void;
   updateTerminalPid: (id: string, pid: number) => void;
   updateTerminalTitle: (id: string, title: string) => void;
+  updateTerminalAppearance: (
+    id: string,
+    appearance: Partial<Pick<TerminalSession, 'color' | 'icon' | 'sizeToContent'>>
+  ) => void;
   
   // Panel Actions
   setActivePanelTab: (tab: PanelTab) => void;
@@ -111,13 +134,17 @@ const getWorkspacePath = (): string | null => {
   }
 };
 
-const DEFAULT_PANEL_HEIGHT = 150;
+const normalizeWorkspacePath = (workspacePath: string | null | undefined): string | null =>
+  workspacePath?.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase() || null;
+
+const DEFAULT_PANEL_HEIGHT = 125;
+const DEFAULT_TERMINAL_FONT = '"Cascadia Mono", "Cascadia Code", Consolas, monospace';
 const DEFAULT_SETTINGS = {
-  fontFamily: 'Consolas, "Courier New", monospace',
+  fontFamily: DEFAULT_TERMINAL_FONT,
   fontSize: 13,
-  lineHeight: 1.5,
-  cursorStyle: 'block' as const,
-  cursorBlink: true,
+  lineHeight: 1,
+  cursorStyle: 'bar' as const,
+  cursorBlink: false,
   scrollback: 5000,
   theme: 'CodeSync Dark',
 };
@@ -127,6 +154,7 @@ export const useTerminalStore = create<TerminalStore>()(
     (set, get) => ({
       terminals: [],
       activeTerminalId: null,
+      activeEditorTerminalId: null,
       selectedProfile: 'pwsh',
       activePanelTab: 'terminal',
       isPanelCollapsed: false,
@@ -136,40 +164,98 @@ export const useTerminalStore = create<TerminalStore>()(
       layout: [],
       settings: DEFAULT_SETTINGS,
 
-      addTerminal: (profile?: TerminalProfile, cwd?: string, parentId?: string) => {
+      ensureTerminal: (cwd?: string) => {
+        const state = get();
+        const existingTerminal = state.terminals.find(
+          (terminal) => terminal.id === state.activeTerminalId
+        ) || state.terminals[0];
+
+        if (existingTerminal) {
+          if (state.activeTerminalId !== existingTerminal.id) {
+            set({ activeTerminalId: existingTerminal.id });
+          }
+          return existingTerminal.id;
+        }
+
+        return get().addTerminal(undefined, cwd);
+      },
+
+      ensureWorkspaceTerminal: (workspacePath: string | null) => {
+        const targetPath = normalizeWorkspacePath(workspacePath);
+        const matchingTerminal = get().terminals.find(
+          (terminal) =>
+            terminal.placement !== 'editor' &&
+            normalizeWorkspacePath(
+              terminal.workspacePath !== undefined ? terminal.workspacePath : terminal.cwd
+            ) === targetPath &&
+            terminal.status !== 'exited' &&
+            terminal.status !== 'error'
+        );
+
+        if (matchingTerminal) {
+          if (get().activeTerminalId !== matchingTerminal.id) {
+            set({ activeTerminalId: matchingTerminal.id });
+          }
+          return matchingTerminal.id;
+        }
+
+        const id = get().addTerminal(
+          undefined,
+          workspacePath || undefined,
+          undefined,
+          workspacePath
+        );
+        set({ activeTerminalId: id });
+        return id;
+      },
+
+      addTerminal: (
+        profile?: TerminalProfile,
+        cwd?: string,
+        parentId?: string,
+        workspacePath?: string | null,
+        placement: TerminalPlacement = 'panel',
+      ) => {
         const selectedProfile = profile || get().selectedProfile;
         const id = generateId();
         const title = getDefaultTitle(selectedProfile);
-        const workspacePath = cwd || getWorkspacePath() || undefined;
+        const terminalWorkspacePath = workspacePath === undefined ? getWorkspacePath() : workspacePath;
+        const terminalCwd = cwd || terminalWorkspacePath || undefined;
         
-        console.log(`[TerminalStore] Creating terminal with cwd: ${workspacePath || 'default'}`);
-        
+        console.log(`[TerminalStore] Creating terminal with cwd: ${terminalCwd || 'default'}`);
+
         const newTerminal: TerminalSession = {
           id,
           title,
           profile: selectedProfile,
           status: 'starting',
-          cwd: workspacePath,
+          placement,
+          cwd: terminalCwd,
+          workspacePath: terminalWorkspacePath,
           createdAt: Date.now(),
           parentId,
         };
 
         set((state) => {
-          const shouldActivate = state.terminals.length === 0 || state.activeTerminalId === null;
-          
           return {
             terminals: [...state.terminals, newTerminal],
-            activeTerminalId: shouldActivate ? id : state.activeTerminalId,
-            isVisible: true,
+            activeTerminalId: placement === 'panel' ? id : state.activeTerminalId,
+            activeEditorTerminalId: placement === 'editor' ? id : state.activeEditorTerminalId,
+            isVisible: placement === 'panel' ? true : state.isVisible,
           };
         });
+        if (placement === 'panel') {
+          set({ activePanelTab: 'terminal' });
+          window.dispatchEvent(new CustomEvent('terminal:reveal'));
+        }
 
         // Create real terminal process via Electron
         const api = (window as any).electronAPI;
         if (api && api.terminal) {
           api.terminal.create(id, {
             profile: selectedProfile,
-            cwd: workspacePath,
+            cwd: terminalCwd,
+            workspacePath: terminalWorkspacePath,
             cols: 80,
             rows: 24,
           }).then((result: any) => {
@@ -200,20 +286,63 @@ export const useTerminalStore = create<TerminalStore>()(
         
         set((state) => {
           const newTerminals = state.terminals.filter(t => t.id !== id);
-          const newActiveId = state.activeTerminalId === id 
-            ? (newTerminals.length > 0 ? newTerminals[newTerminals.length - 1].id : null)
+          const panelTerminals = newTerminals.filter((terminal) => terminal.placement !== 'editor');
+          const editorTerminals = newTerminals.filter((terminal) => terminal.placement === 'editor');
+          const newActiveId = state.activeTerminalId === id || !panelTerminals.some((terminal) => terminal.id === state.activeTerminalId)
+            ? (panelTerminals.length > 0 ? panelTerminals[panelTerminals.length - 1].id : null)
             : state.activeTerminalId;
+          const newActiveEditorId = state.activeEditorTerminalId === id ||
+            !editorTerminals.some((terminal) => terminal.id === state.activeEditorTerminalId)
+            ? (editorTerminals.length > 0 ? editorTerminals[editorTerminals.length - 1].id : null)
+            : state.activeEditorTerminalId;
           
           return {
             terminals: newTerminals,
             activeTerminalId: newActiveId,
-            isVisible: newTerminals.length > 0 ? state.isVisible : false,
+            activeEditorTerminalId: newActiveEditorId,
+            isVisible: state.isVisible,
           };
         });
       },
 
       setActiveTerminal: (id: string) => {
         set({ activeTerminalId: id });
+      },
+
+      setActiveEditorTerminal: (id: string) => {
+        set({ activeEditorTerminalId: id });
+      },
+
+      moveTerminal: (id: string, placement: TerminalPlacement) => {
+        set((state) => {
+          const terminal = state.terminals.find((item) => item.id === id);
+          if (!terminal) return state;
+          if ((terminal.placement || 'panel') === placement) {
+            return placement === 'editor'
+              ? { activeEditorTerminalId: id }
+              : { activeTerminalId: id };
+          }
+          const terminals = state.terminals.map((item) =>
+            item.id === id ? { ...item, placement } : item
+          );
+          const panelTerminals = terminals.filter((item) => item.placement !== 'editor');
+          const editorTerminals = terminals.filter((item) => item.placement === 'editor');
+          const currentPanelSelectionExists = panelTerminals.some((item) => item.id === state.activeTerminalId);
+          const currentEditorSelectionExists = editorTerminals.some((item) => item.id === state.activeEditorTerminalId);
+          return {
+            terminals,
+            activeTerminalId: placement === 'panel'
+              ? id
+              : currentPanelSelectionExists
+                ? state.activeTerminalId
+                : (panelTerminals[panelTerminals.length - 1]?.id || null),
+            activeEditorTerminalId: placement === 'editor'
+              ? id
+              : currentEditorSelectionExists
+                ? state.activeEditorTerminalId
+                : (editorTerminals[editorTerminals.length - 1]?.id || null),
+          };
+        });
       },
 
       killTerminal: (id: string) => {
@@ -246,10 +375,12 @@ export const useTerminalStore = create<TerminalStore>()(
           : state.terminals.find(t => t.id === state.activeTerminalId);
         
         if (sourceTerminal) {
-          const cwd = sourceTerminal.cwd || getWorkspacePath() || undefined;
+          const cwd = getWorkspacePath() || undefined;
           console.log(`[TerminalStore] Splitting terminal ${sourceId}, direction: ${direction}, inheriting cwd: ${cwd}`);
-          const newId = get().addTerminal(sourceTerminal.profile, cwd, sourceId);
-          set({ activeTerminalId: newId });
+          const placement = sourceTerminal.placement || 'panel';
+          const newId = get().addTerminal(sourceTerminal.profile, cwd, sourceId, getWorkspacePath(), placement);
+          if (placement === 'editor') set({ activeEditorTerminalId: newId });
+          else set({ activeTerminalId: newId });
           
           // Update layout
           set((state) => ({
@@ -282,20 +413,25 @@ export const useTerminalStore = create<TerminalStore>()(
         
         console.log(`[TerminalStore] Restarting terminal ${id}`);
         
-        // Kill existing process
-        get().killTerminal(id);
-        
-        // Create new process
         const api = (window as any).electronAPI;
         if (api && api.terminal) {
           get().updateTerminalStatus(id, 'starting');
-          
-          api.terminal.create(id, {
-            profile: terminal.profile,
-            cwd: terminal.cwd || getWorkspacePath() || undefined,
-            cols: 80,
-            rows: 24,
-          }).then((result: any) => {
+          void (async () => {
+            const killResult = await api.terminal.kill(id);
+            if (!killResult?.success && killResult?.error !== 'Terminal not found') {
+              throw new Error(killResult?.error || `Failed to stop terminal ${id} before restarting.`);
+            }
+            const result = await api.terminal.create(id, {
+              profile: terminal.profile,
+              cwd: terminal.cwd || (
+                terminal.workspacePath === undefined
+                  ? getWorkspacePath() || undefined
+                  : terminal.workspacePath || undefined
+              ),
+              workspacePath: terminal.workspacePath,
+              cols: 80,
+              rows: 24,
+            });
             if (result && result.success) {
               get().updateTerminalPid(id, result.pid);
               if (result.cwd) {
@@ -306,7 +442,7 @@ export const useTerminalStore = create<TerminalStore>()(
               console.error(`Failed to restart terminal ${id}:`, result?.error);
               get().updateTerminalStatus(id, 'error');
             }
-          }).catch((err: Error) => {
+          })().catch((err: Error) => {
             console.error(`Error restarting terminal ${id}:`, err);
             get().updateTerminalStatus(id, 'error');
           });
@@ -317,7 +453,13 @@ export const useTerminalStore = create<TerminalStore>()(
         const terminal = get().terminals.find(t => t.id === id);
         if (!terminal) return;
         
-        const newId = get().addTerminal(terminal.profile, terminal.cwd);
+        const newId = get().addTerminal(
+          terminal.profile,
+          terminal.cwd,
+          undefined,
+          terminal.workspacePath,
+          terminal.placement || 'panel',
+        );
         const newTitle = `${terminal.title} (Copy)`;
         get().renameTerminal(newId, newTitle);
       },
@@ -361,6 +503,14 @@ export const useTerminalStore = create<TerminalStore>()(
         }));
       },
 
+      updateTerminalAppearance: (id, appearance) => {
+        set((state) => ({
+          terminals: state.terminals.map((terminal) =>
+            terminal.id === id ? { ...terminal, ...appearance } : terminal
+          ),
+        }));
+      },
+
       setActivePanelTab: (tab: PanelTab) => {
         set({ activePanelTab: tab });
       },
@@ -399,9 +549,42 @@ export const useTerminalStore = create<TerminalStore>()(
     }),
     {
       name: 'terminal-storage',
+      version: 3,
+      migrate: (persistedState, version) => {
+        const persisted = persistedState && typeof persistedState === 'object'
+          ? persistedState as {
+              settings?: Partial<TerminalStore['settings']>;
+              selectedProfile?: TerminalProfile;
+              panelHeight?: number;
+            }
+          : {};
+        return {
+          ...persisted,
+          ...(version < 1 && persisted.settings
+            ? {
+                settings: {
+                  ...persisted.settings,
+                  fontFamily: DEFAULT_TERMINAL_FONT,
+                  fontSize: 13,
+                  lineHeight: 1,
+                },
+              }
+            : {}),
+          panelHeight: version < 3 && persisted.panelHeight === 150
+            ? DEFAULT_PANEL_HEIGHT
+            : Number.isFinite(persisted.panelHeight) && persisted.panelHeight! > 0
+              ? persisted.panelHeight
+              : DEFAULT_PANEL_HEIGHT,
+        } as {
+          settings?: Partial<TerminalStore['settings']>;
+          selectedProfile?: TerminalProfile;
+          panelHeight: number;
+        };
+      },
       partialize: (state) => ({
         settings: state.settings,
         selectedProfile: state.selectedProfile,
+        panelHeight: state.panelHeight,
       }),
     }
   )

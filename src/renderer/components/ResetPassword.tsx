@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import type { FormEvent } from "react";
 import { useNavigate, useLocation, Link } from "react-router-dom";
 import {
   Lock,
@@ -44,7 +45,7 @@ const ResetPassword: React.FC = () => {
     return Object.values(checks).every((check) => check);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError("");
 

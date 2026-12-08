@@ -26,7 +26,9 @@ export type EditorPageId =
   | "snippets"
   | "tasks"
   | "themes"
-  | "search";
+  | "search"
+  | "apiTraffic"
+  | "terminal";
 
 export interface EditorPageRequest {
   pageId: EditorPageId;
@@ -35,11 +37,14 @@ export interface EditorPageRequest {
 }
 
 type Listener = (request: EditorPageRequest) => void;
+type ActivePageListener = (pageId: EditorPageId | null) => void;
 
 class EditorTabManagerImpl {
   private listeners: Set<Listener> = new Set();
+  private activePageListeners: Set<ActivePageListener> = new Set();
   private requestCounter = 0;
-  private lastRequest: EditorPageRequest | null = null;
+  private pendingRequest: EditorPageRequest | null = null;
+  private activePageId: EditorPageId | null = null;
 
   /**
    * Request that a given "page" (Settings, Profiles, Keyboard Shortcuts,
@@ -48,17 +53,36 @@ class EditorTabManagerImpl {
    */
   openEditor(pageId: EditorPageId): void {
     this.requestCounter += 1;
-    this.lastRequest = { pageId, requestToken: this.requestCounter };
-    this.listeners.forEach((listener) => listener(this.lastRequest!));
+    const request = { pageId, requestToken: this.requestCounter };
+    this.pendingRequest = this.listeners.size === 0 ? request : null;
+    this.setActiveEditor(pageId);
+    this.listeners.forEach((listener) => listener(request));
   }
 
-  getLastRequest(): EditorPageRequest | null {
-    return this.lastRequest;
+  setActiveEditor(pageId: EditorPageId | null): void {
+    if (this.activePageId === pageId) return;
+    this.activePageId = pageId;
+    this.activePageListeners.forEach((listener) => listener(pageId));
+  }
+
+  isEditorActive(pageId: EditorPageId): boolean {
+    return this.activePageId === pageId;
+  }
+
+  consumePendingRequest(): EditorPageRequest | null {
+    const request = this.pendingRequest;
+    this.pendingRequest = null;
+    return request;
   }
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  subscribeActive(listener: ActivePageListener): () => void {
+    this.activePageListeners.add(listener);
+    return () => this.activePageListeners.delete(listener);
   }
 }
 
@@ -67,4 +91,8 @@ export const EditorTabManager = new EditorTabManagerImpl();
 /** Convenience free function mirroring the requested `openEditor(...)` API. */
 export function openEditor(pageId: EditorPageId): void {
   EditorTabManager.openEditor(pageId);
+}
+
+export function openExtensionsView(): void {
+  openEditor("extensions");
 }

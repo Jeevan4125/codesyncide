@@ -15,6 +15,8 @@ export interface Command {
   shortcut?: string;
   /** The actual keybinding, normalized, e.g. "ctrl+shift+p". Used by the shortcut manager. */
   keybinding?: string;
+  /** Optional focus context, e.g. "editorTextFocus" or "terminalFocus". */
+  when?: string;
   /** Executed when the command runs. */
   run: () => void | Promise<void>;
   /** Hide from the Command Palette  list (still invokable programmatically). */

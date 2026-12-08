@@ -30,7 +30,10 @@ import TeamMembersGrid from './TeamMembersGrid';
 import TeamFileActivitySection from './TeamFileActivitySection';
 import AnalyticsDrilldownModal, { DrilldownData } from './AnalyticsDrilldownModal';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const getRawServerUrl = () => {
+  const url = (import.meta.env.VITE_API_URL as string) || 'http://localhost:5000';
+  return url.replace(/\/+$/, '').replace(/\/api$/, '');
+};
 
 const formatDuration = (seconds: number) => {
   if (!seconds || seconds <= 0) return '00:00';
@@ -82,7 +85,7 @@ export const AnalyticsPage: React.FC = () => {
 
   // Connect Socket.IO for real-time updates when events or logins occur
   useEffect(() => {
-    const socket = io(API_BASE, {
+    const socket = io(getRawServerUrl(), {
       transports: ['websocket', 'polling'],
     });
     socketRef.current = socket;

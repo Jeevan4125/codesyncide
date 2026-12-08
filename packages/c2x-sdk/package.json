@@ -1,0 +1,22 @@
+{
+  "name": "@c2x/sdk",
+  "version": "1.0.0",
+  "description": "Types and manifest validation for native C2X extensions.",
+  "main": "index.cjs",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "require": "./index.cjs",
+      "default": "./index.cjs"
+    },
+    "./manifest": "./manifest.cjs",
+    "./api": "./index.d.ts"
+  },
+  "files": [
+    "index.cjs",
+    "index.d.ts",
+    "manifest.cjs"
+  ],
+  "license": "MIT"
+}

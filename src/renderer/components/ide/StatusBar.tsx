@@ -1,6 +1,7 @@
 // src/renderer/components/ide/StatusBar.tsx
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   GitBranch,
   RefreshCw,
@@ -24,10 +25,15 @@ import BreakpointManager from './BreakpointManager';
 import LanguageModal from './LanguageModal';
 import { useNotificationStore } from '../../store/notificationStore';
 import NotificationDropdown from '../hub/NotificationDropdown';
+import { useAuth } from '../AuthContext';
+import { getNotificationRecipientKey } from '../../types/notification';
 
 export interface StatusBarProps {
   branchName?: string;
   isSyncing?: boolean;
+  incomingCount?: number;
+  outgoingCount?: number;
+  changesCount?: number;
   errors: number;
   warnings: number;
   position: { lineNumber: number; column: number } | null;
@@ -44,7 +50,6 @@ export interface StatusBarProps {
   onIndentClick?: () => void;
   onEolClick?: () => void;
   onPositionClick?: () => void;
-  notificationCount?: number;
   onNotificationsClick?: () => void;
   isColumnSelection?: boolean;
   onColumnSelectionClick?: () => void;
@@ -319,6 +324,9 @@ const StatusBarSeparator: React.FC = () => (
 const StatusBar: React.FC<StatusBarProps> = ({
   branchName,
   isSyncing = false,
+  incomingCount = 0,
+  outgoingCount = 0,
+  changesCount = 0,
   errors,
   warnings,
   position,
@@ -335,7 +343,6 @@ const StatusBar: React.FC<StatusBarProps> = ({
   onIndentClick,
   onEolClick,
   onPositionClick,
-  notificationCount = 0,
   onNotificationsClick,
   isColumnSelection = false,
   onColumnSelectionClick,
@@ -373,9 +380,51 @@ const StatusBar: React.FC<StatusBarProps> = ({
   const manager = BreakpointManager.getInstance();
 
   // ===== NEW: live notification state, shared with NotificationBell.tsx =====
-  const unreadNotificationCount = useNotificationStore((s) => s.getUnreadCount());
+  const { user, guestId } = useAuth();
+  const recipientKey = getNotificationRecipientKey(
+    user && 'id' in user ? user : null,
+    guestId,
+  );
+  const unreadNotificationCount = useNotificationStore((s) =>
+    s.getUnreadCount(recipientKey),
+  );
   const [showNotifications, setShowNotifications] = useState(false);
+  const [isClosingNotifications, setIsClosingNotifications] = useState(false);
+  const notificationCloseTimerRef = useRef<number | null>(null);
   const notifRef = useRef<HTMLDivElement>(null);
+  const notificationDropdownRef = useRef<HTMLDivElement>(null);
+  const [notificationPulse, setNotificationPulse] = useState(false);
+  const notificationPulseTimerRef = useRef<number | null>(null);
+  const closeNotifications = useCallback(() => {
+    if (!showNotifications || isClosingNotifications) return;
+    setIsClosingNotifications(true);
+    notificationCloseTimerRef.current = window.setTimeout(() => {
+      setShowNotifications(false);
+      setIsClosingNotifications(false);
+      notificationCloseTimerRef.current = null;
+    }, 160);
+  }, [isClosingNotifications, showNotifications]);
+
+  const toggleNotifications = useCallback(() => {
+    if (showNotifications) {
+      if (isClosingNotifications) {
+        if (notificationCloseTimerRef.current !== null) {
+          window.clearTimeout(notificationCloseTimerRef.current);
+          notificationCloseTimerRef.current = null;
+        }
+        setIsClosingNotifications(false);
+        return;
+      }
+      closeNotifications();
+      return;
+    }
+    if (notificationCloseTimerRef.current !== null) {
+      window.clearTimeout(notificationCloseTimerRef.current);
+      notificationCloseTimerRef.current = null;
+    }
+    setIsClosingNotifications(false);
+    setShowNotifications(true);
+  }, [closeNotifications, isClosingNotifications, showNotifications]);
 
   // ===== LOAD BREAKPOINTS =====
   const loadBreakpoints = useCallback(() => {
@@ -447,15 +496,66 @@ const StatusBar: React.FC<StatusBarProps> = ({
   // ===== NEW: close notification dropdown when clicking outside =====
   useEffect(() => {
     const handleClickOutsideNotif = (event: MouseEvent) => {
-      if (notifRef.current && !notifRef.current.contains(event.target as Node)) {
-        setShowNotifications(false);
+      const target = event.target as Node;
+      if (
+        notifRef.current &&
+        !notifRef.current.contains(target) &&
+        !notificationDropdownRef.current?.contains(target)
+      ) {
+        closeNotifications();
       }
     };
     if (showNotifications) {
       document.addEventListener('mousedown', handleClickOutsideNotif);
       return () => document.removeEventListener('mousedown', handleClickOutsideNotif);
     }
-  }, [showNotifications]);
+  }, [closeNotifications, showNotifications]);
+
+  useEffect(
+    () => () => {
+      if (notificationCloseTimerRef.current !== null) {
+        window.clearTimeout(notificationCloseTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const knownIds = new Set(
+      useNotificationStore.getState().notifications.map((notification) => notification.id),
+    );
+    let hasHydrated = useNotificationStore.persist.hasHydrated();
+    const unsubscribe = useNotificationStore.subscribe((state) => {
+      if (!hasHydrated) {
+        state.notifications.forEach((notification) => knownIds.add(notification.id));
+        return;
+      }
+      const newest = state.notifications[0];
+      if (!newest || knownIds.has(newest.id)) return;
+      knownIds.add(newest.id);
+      setNotificationPulse(true);
+      if (notificationPulseTimerRef.current !== null) {
+        window.clearTimeout(notificationPulseTimerRef.current);
+      }
+      notificationPulseTimerRef.current = window.setTimeout(
+        () => setNotificationPulse(false),
+        700,
+      );
+    });
+    const unsubscribeHydration = useNotificationStore.persist.onFinishHydration(
+      (state) => {
+        hasHydrated = true;
+        state.notifications.forEach((notification) => knownIds.add(notification.id));
+      },
+    );
+    return () => {
+      unsubscribe();
+      unsubscribeHydration();
+      if (notificationPulseTimerRef.current !== null) {
+        window.clearTimeout(notificationPulseTimerRef.current);
+      }
+    };
+  }, []);
 
   // Listen for editor changes (indent + column selection, on mount)
   useEffect(() => {
@@ -825,6 +925,8 @@ const StatusBar: React.FC<StatusBarProps> = ({
             <StatusBarButton onClick={onBranchClick} title={`Branch: ${branchName}`}>
               <GitBranch size={12} />
               <span className="max-w-[100px] truncate">{branchName}</span>
+              {(incomingCount > 0 || outgoingCount > 0) && <span className="ml-1 text-[10px]">↑{outgoingCount} ↓{incomingCount}</span>}
+              {changesCount > 0 && <span className="ml-1 text-[10px]">{changesCount} changes</span>}
               {isSyncing && <RefreshCw size={10} className="animate-spin ml-0.5" />}
             </StatusBarButton>
             <StatusBarSeparator />
@@ -1063,29 +1165,49 @@ const StatusBar: React.FC<StatusBarProps> = ({
           <StatusBarButton
             onClick={() => {
               onNotificationsClick?.();
-              setShowNotifications((prev) => !prev);
+              toggleNotifications();
             }}
-            title="Notifications"
-            className="relative"
+            title={
+              unreadNotificationCount > 0
+                ? `${unreadNotificationCount} unread notification${unreadNotificationCount === 1 ? '' : 's'} — open notifications`
+                : 'Notifications'
+            }
+            className="relative overflow-visible"
           >
-            {/* Fixed-size wrapper so the badge appearing/disappearing never
-                changes this button's footprint or shifts neighboring buttons. */}
-            <span className="relative inline-flex items-center justify-center w-3 h-3">
+            <span className="relative inline-flex items-center justify-center w-4 h-4">
               <Bell size={12} />
-              <span
-                className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-red-400 transition-opacity duration-150 ${
-                  unreadNotificationCount > 0 ? 'opacity-100 animate-pulse' : 'opacity-0'
-                }`}
-              />
+              {unreadNotificationCount > 0 && (
+                <span
+                  role="status"
+                  aria-label={`${unreadNotificationCount} unread notification${unreadNotificationCount === 1 ? '' : 's'}`}
+                  className={`absolute top-0 -right-1 h-1.5 w-1.5 rounded-full bg-red-400 ring-1 ring-[var(--statusbar-bg,#007acc)] transition-transform duration-200 ${
+                    notificationPulse ? 'scale-110' : 'scale-100'
+                  }`}
+                />
+              )}
             </span>
           </StatusBarButton>
-
-          {showNotifications && (
-            <div className="absolute bottom-full right-0 mb-1 z-50">
-              <NotificationDropdown onClose={() => setShowNotifications(false)} />
-            </div>
-          )}
         </div>
+        {showNotifications &&
+          createPortal(
+            <>
+              <div
+                className="fixed inset-0 z-[999] bg-black/20"
+                style={{ backdropFilter: 'blur(4px)', WebkitBackdropFilter: 'blur(4px)' }}
+                aria-hidden="true"
+              />
+              <div
+                ref={notificationDropdownRef}
+                className="fixed bottom-[28px] right-2 z-[1000]"
+              >
+                <NotificationDropdown
+                  onClose={closeNotifications}
+                  isClosing={isClosingNotifications}
+                />
+              </div>
+            </>,
+            document.body,
+          )}
       </div>
 
       <LanguageModal

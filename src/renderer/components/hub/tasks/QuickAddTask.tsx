@@ -1,6 +1,7 @@
 // src/renderer/components/hub/tasks/QuickAddTask.tsx
 
 import React, { useState, useCallback, useRef, useEffect } from 'react';
+import type { FormEvent } from 'react';
 import { Plus, Loader2, AlertCircle } from 'lucide-react';
 import { TaskPriority } from '../../../types/task';
 
@@ -40,7 +41,7 @@ const QuickAddTask: React.FC<QuickAddTaskProps> = ({
   }, []);
 
   const handleSubmit = useCallback(
-    async (e?: React.FormEvent) => {
+    async (e?: FormEvent) => {
       e?.preventDefault();
       const trimmed = title.trim();
       if (!trimmed || submitting) return;

@@ -1,6 +1,7 @@
 // src/renderer/modules/team-collaboration/components/JoinRoomModal.tsx
 
 import React, { useState } from "react";
+import type { FormEvent } from "react";
 import { X, Link, ArrowRight } from "lucide-react";
 import { useRoom } from "../hooks/useRoom";
 
@@ -16,7 +17,7 @@ const JoinRoomModal: React.FC<JoinRoomModalProps> = ({ isOpen, onClose }) => {
 
   const { joinExistingRoom } = useRoom();
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
 
     const trimmedCode = inviteCode.trim().toUpperCase();
@@ -41,7 +42,8 @@ const JoinRoomModal: React.FC<JoinRoomModalProps> = ({ isOpen, onClose }) => {
     } catch (err: any) {
       console.error("Join room error:", err);
       setError(
-        err.message ||
+        err.response?.data?.message ||
+          err.message ||
           "Failed to join room. Please check the Room ID and try again.",
       );
     } finally {

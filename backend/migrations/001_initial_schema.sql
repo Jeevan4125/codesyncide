@@ -122,3 +122,28 @@ CREATE TRIGGER update_refresh_tokens_updated_at
     BEFORE UPDATE ON refresh_tokens
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
+
+-- ============================================================
+-- 5. RECENT WORKSPACES TABLE
+-- ============================================================
+CREATE TABLE IF NOT EXISTS recent_workspaces (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    project_id VARCHAR(255),
+    workspace_id VARCHAR(255),
+    name VARCHAR(255) NOT NULL,
+    path TEXT NOT NULL,
+    last_opened_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_recent_workspaces_user_id ON recent_workspaces(user_id);
+CREATE INDEX IF NOT EXISTS idx_recent_workspaces_last_opened_at ON recent_workspaces(last_opened_at DESC);
+
+-- Recent workspaces table trigger
+DROP TRIGGER IF EXISTS update_recent_workspaces_updated_at ON recent_workspaces;
+CREATE TRIGGER update_recent_workspaces_updated_at
+    BEFORE UPDATE ON recent_workspaces
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();

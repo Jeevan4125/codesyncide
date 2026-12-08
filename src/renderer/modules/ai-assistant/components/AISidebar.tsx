@@ -13,7 +13,6 @@ import {
   Rocket,
   BookOpen,
   Wand2,
-  Loader2,
   Download,
   Upload,
   FileCode,
@@ -25,15 +24,25 @@ import {
   GripVertical,
   ChevronDown,
   ChevronRight,
-  MoreHorizontal,
   User,
   Bot,
   Send,
 } from "lucide-react";
 import { useAI } from "../context/AIContext";
 import { ChatContext } from "../types";
+import { isModificationRequest } from "../services/agentService";
 import ChatMessage from "./ChatMessage";
 import ChatInput from "./ChatInput";
+import LoadingIndicator from "../../../components/LoadingIndicator";
+
+const AGENT_MODES = [
+  { id: "ask", label: "Ask" },
+  { id: "agent", label: "Agent" },
+  { id: "plan", label: "Plan" },
+  { id: "debug", label: "Debug" },
+  { id: "review", label: "Review" },
+  { id: "fix", label: "Fix" },
+] as const;
 
 interface AISidebarProps {
   isOpen: boolean;
@@ -104,6 +113,18 @@ const AISidebar: React.FC<AISidebarProps> = ({
     messages,
     isGenerating,
     sendMessage,
+    runAgentTask,
+    agentMode,
+    setAgentMode,
+    agentStatus,
+    toolActivity,
+    agentHistory,
+    approvalRequired,
+    lastApprovedAction,
+    lastApprovedActionMeta,
+    approvePendingAction,
+    rejectPendingAction,
+    undoLastApprovedAction,
     regenerateLastMessage,
     clearChat,
     setContext,
@@ -119,7 +140,6 @@ const AISidebar: React.FC<AISidebarProps> = ({
   const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_WIDTH);
   const [isResizing, setIsResizing] = useState(false);
   const [inputValue, setInputValue] = useState("");
-
   useEffect(() => {
     if (context) {
       setContext(context);
@@ -145,7 +165,12 @@ const AISidebar: React.FC<AISidebarProps> = ({
       fullPrompt = `${prompt}\n\nFile: ${context.fileName} (${context.language || "unknown language"})`;
     }
 
-    sendMessage(fullPrompt);
+    if (agentMode === "ask" && !isModificationRequest(fullPrompt)) {
+      sendMessage(fullPrompt);
+      return;
+    }
+
+    runAgentTask(fullPrompt, context, agentMode === "ask" ? "agent" : agentMode);
   };
 
   const handleReportIssue = () => {
@@ -475,12 +500,84 @@ const AISidebar: React.FC<AISidebarProps> = ({
               borderTop: "1px solid var(--vsc-side-bar-border)",
             }}
           >
-            <p
-              className="text-[8px] uppercase tracking-wider mb-1.5"
-              style={{ color: "var(--vsc-description-foreground)" }}
-            >
-              Quick Actions
-            </p>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <p
+                className="text-[8px] uppercase tracking-wider"
+                style={{ color: "var(--vsc-description-foreground)" }}
+              >
+                C2X Agent
+              </p>
+              <div className="flex flex-wrap gap-1 justify-end">
+                {AGENT_MODES.map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => setAgentMode(mode.id)}
+                    className={`px-1.5 py-0.5 rounded border text-[8px] uppercase tracking-wide transition-colors ${
+                      agentMode === mode.id
+                        ? "border-primary/50 bg-primary/20 text-primary"
+                        : "border-border bg-btn-hover text-secondary"
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mb-2 px-1.5 py-1 rounded border border-border bg-btn-hover/50 text-[9px] text-secondary">
+              <span className="font-medium text-primary">Status:</span> {agentStatus}
+            </div>
+
+            {toolActivity.length > 0 && (
+              <div className="space-y-1 pb-2">
+                {toolActivity.slice(0, 4).map((event) => (
+                  <div key={event.id} className="rounded border border-border/70 bg-card/40 p-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[9px] text-secondary">
+                      <span className="font-medium text-primary">{event.tool}</span>
+                      <span className="uppercase">{event.status}</span>
+                    </div>
+                    <div className="mt-1 text-[9px] text-secondary/90">{event.summary}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {agentHistory.length > 0 && (
+              <div className="mb-2">
+                <div className="mb-1 text-[8px] uppercase tracking-wide text-secondary">Previous Agent Tasks</div>
+                <div className="space-y-1">
+                  {agentHistory.slice(0, 3).map((task) => (
+                    <div key={task.id} className="rounded border border-border/70 bg-card/40 p-1.5 text-[8px] text-secondary/90">
+                      <div className="font-medium text-primary">{task.title}</div>
+                      <div className="mt-0.5">{task.summary}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {approvalRequired && (
+              <div className="mb-2 rounded border border-yellow-500/40 bg-yellow-500/10 p-2 text-[9px] text-yellow-100">
+                <div className="font-medium">Approval required</div>
+                <div className="mt-1">{approvalRequired.reason}</div>
+                <div className="mt-2 flex gap-2">
+                  <button onClick={approvePendingAction} className="px-2 py-1 rounded bg-green-500/20 border border-green-500/50">Allow</button>
+                  <button onClick={rejectPendingAction} className="px-2 py-1 rounded bg-red-500/20 border border-red-500/50">Reject</button>
+                </div>
+              </div>
+            )}
+
+            {lastApprovedAction && (
+              <div className="mb-2 rounded border border-violet-500/40 bg-violet-500/10 p-2 text-[9px] text-violet-100">
+                <div className="font-medium">Last approved action</div>
+                <div className="mt-1">{lastApprovedAction}</div>
+                <div className="mt-2">
+                  <button onClick={undoLastApprovedAction} className="px-2 py-1 rounded bg-violet-500/20 border border-violet-500/50">Undo</button>
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap gap-1">
               {QUICK_ACTIONS.map((action) => {
                 const Icon = action.icon;
@@ -642,13 +739,12 @@ const AISidebar: React.FC<AISidebarProps> = ({
               );
             })}
             {isGenerating && (
-              <div
-                className="flex items-center gap-1.5 text-[10px] pl-7"
-                style={{ color: "var(--vsc-description-foreground)" }}
-              >
-                <Loader2 size={12} className="animate-spin" />
-                <span>AI is thinking...</span>
-              </div>
+              <LoadingIndicator
+                message="AI is thinking..."
+                status="loading"
+                compact
+                className="ml-5"
+              />
             )}
             <div ref={messagesEndRef} />
           </div>
@@ -697,13 +793,21 @@ const AISidebar: React.FC<AISidebarProps> = ({
         }}
       >
         <ChatInput
-          onSend={(content) => sendMessage(content, context)}
+          onSend={(content) => {
+            if (agentMode === "ask" && !isModificationRequest(content)) {
+              sendMessage(content, context);
+              return;
+            }
+            runAgentTask(content, context, agentMode === "ask" ? "agent" : agentMode);
+          }}
           isGenerating={isGenerating}
           disabled={false}
           placeholder={
             context.selectedCode
               ? "Ask about selected code..."
-              : "Ask me anything..."
+              : agentMode === "ask"
+                ? "Ask me anything..."
+                : `Run ${agentMode} mode...`
           }
         />
       </div>

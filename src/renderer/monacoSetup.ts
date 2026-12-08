@@ -78,6 +78,10 @@ function defineMonacoThemeFromDom(): string {
       'editor.lineHighlightBackground': lineHighlight,
       'editorGutter.background': background,
       'minimap.background': background,
+      'editorError.foreground': '#f14c4c',
+      'editorWarning.foreground': '#e5a84b',
+      'editorInfo.foreground': '#75beff',
+      'editorHint.foreground': '#a0a0a0',
     },
   });
 

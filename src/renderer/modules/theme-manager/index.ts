@@ -13,6 +13,7 @@ export { default as CustomThemeModal } from "./components/CustomThemeModal";
 
 export { useThemePickers } from "./hooks/useThemePickers";
 export { useThemeServiceState } from "./hooks/useThemeServiceState";
+export { useIconThemeId } from "./hooks/useIconThemeId";
 
 export { BUILT_IN_COLOR_THEMES, getDefaultColorTheme } from "./themes/colorThemes";
 export {

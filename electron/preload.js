@@ -71,6 +71,91 @@ const snapshotApi = {
   },
 };
 
+const apiTrafficApi = {
+  scanProject: (workspacePath) => ipcRenderer.invoke('api-traffic:scan-project', workspacePath),
+  loadScan: (workspacePath) => ipcRenderer.invoke('api-traffic:load-scan', workspacePath),
+  replay: (workspacePath, request) => ipcRenderer.invoke('api-traffic:replay', workspacePath, request),
+  history: (workspacePath) => ipcRenderer.invoke('api-traffic:history', workspacePath),
+};
+
+const extensionsApi = {
+  search: (options) => ipcRenderer.invoke('extensions:search', options),
+  details: (id) => ipcRenderer.invoke('extensions:details', id),
+  trustSigningKey: (id, fingerprint) => ipcRenderer.invoke('extensions:trust-signing-key', id, fingerprint),
+  revokeSigningKey: (id, fingerprint) => ipcRenderer.invoke('extensions:revoke-signing-key', id, fingerprint),
+  installed: () => ipcRenderer.invoke('extensions:installed'),
+  logs: (id) => ipcRenderer.invoke('extensions:logs', id),
+  installedDetails: (id) => ipcRenderer.invoke('extensions:installed-details', id),
+  openFolder: (id) => ipcRenderer.invoke('extensions:open-folder', id),
+  copyId: (id) => ipcRenderer.invoke('extensions:copy-id', id),
+  issueReport: (id) => ipcRenderer.invoke('extensions:issue-report', id),
+  submitIssueReport: (id, report) => ipcRenderer.invoke('extensions:submit-issue-report', id, report),
+  storageInfo: (id) => ipcRenderer.invoke('extensions:storage-info', id),
+  clearData: (id) => ipcRenderer.invoke('extensions:clear-data', id),
+  configuration: (id) => ipcRenderer.invoke('extensions:configuration', id),
+  setConfiguration: (id, settingId, value) =>
+    ipcRenderer.invoke('extensions:set-configuration', id, settingId, value),
+  resetConfiguration: (id, settingId) =>
+    ipcRenderer.invoke('extensions:reset-configuration', id, settingId),
+  updates: () => ipcRenderer.invoke('extensions:updates'),
+  recommendations: (workspacePath) => ipcRenderer.invoke('extensions:recommendations', workspacePath),
+  downloadVsix: (id, options) => ipcRenderer.invoke('extensions:download-vsix', id, options),
+  install: (id, options) => ipcRenderer.invoke('extensions:install', id, options),
+  cancelInstall: (id) => ipcRenderer.invoke('extensions:cancel-install', id),
+  uninstall: (id) => ipcRenderer.invoke('extensions:uninstall', id),
+  setEnabled: (id, enabled) => ipcRenderer.invoke('extensions:set-enabled', id, enabled),
+  reload: (id) => ipcRenderer.invoke('extensions:reload', id),
+  loadDevelopment: () => ipcRenderer.invoke('extensions:load-development'),
+  grantPermissions: (id, permissions) =>
+    ipcRenderer.invoke('extensions:grant-permissions', id, permissions),
+  commands: () => ipcRenderer.invoke('extensions:commands'),
+  executeCommand: (commandId) => ipcRenderer.invoke('extensions:execute-command', commandId),
+  respondRendererRequest: (requestId, result) =>
+    ipcRenderer.invoke('extensions:renderer-response', requestId, result),
+  emitEvent: (name, payload) => ipcRenderer.invoke('extensions:emit-event', name, payload),
+  setRegistry: (registryUrl) => ipcRenderer.invoke('extensions:set-registry', registryUrl),
+  onCommandChange: (callback) => {
+    const handler = (_event, commands) => callback(commands);
+    ipcRenderer.on('extensions:commands-changed', handler);
+    return () => ipcRenderer.removeListener('extensions:commands-changed', handler);
+  },
+  onRuntimeStatus: (callback) => {
+    const handler = (_event, status) => callback(status);
+    ipcRenderer.on('extensions:runtime-status', handler);
+    return () => ipcRenderer.removeListener('extensions:runtime-status', handler);
+  },
+  onRendererRequest: (callback) => {
+    const handler = (_event, request) => callback(request);
+    ipcRenderer.on('extensions:renderer-request', handler);
+    return () => ipcRenderer.removeListener('extensions:renderer-request', handler);
+  },
+  onLanguageConfiguration: (callback) => {
+    const handler = (_event, configuration) => callback(configuration);
+    ipcRenderer.on('extensions:language-configuration', handler);
+    return () => ipcRenderer.removeListener('extensions:language-configuration', handler);
+  },
+  onDiagnostics: (callback) => {
+    const handler = (_event, diagnostics) => callback(diagnostics);
+    ipcRenderer.on('extensions:diagnostics', handler);
+    return () => ipcRenderer.removeListener('extensions:diagnostics', handler);
+  },
+  onDebugOutput: (callback) => {
+    const handler = (_event, output) => callback(output);
+    ipcRenderer.on('extensions:debug-output', handler);
+    return () => ipcRenderer.removeListener('extensions:debug-output', handler);
+  },
+  onLog: (callback) => {
+    const handler = (_event, entry) => callback(entry);
+    ipcRenderer.on('extensions:log', handler);
+    return () => ipcRenderer.removeListener('extensions:log', handler);
+  },
+  onProgress: (callback) => {
+    const handler = (_event, progress) => callback(progress);
+    ipcRenderer.on('extensions:progress', handler);
+    return () => ipcRenderer.removeListener('extensions:progress', handler);
+  },
+};
+
 // ============================================================
 // PREVIEW API
 // ============================================================
@@ -173,6 +258,83 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   },
 
+  android: {
+    getSdkInfo: () => ipcRenderer.invoke('android:get-sdk-info'),
+    setPaths: (paths) => ipcRenderer.invoke('android:set-paths', paths),
+    pickSdkRoot: () => ipcRenderer.invoke('android:pick-sdk-root'),
+    listAvds: (forceRefresh) => ipcRenderer.invoke('android:list-avds', forceRefresh),
+    listDeviceProfiles: () => ipcRenderer.invoke('android:list-device-profiles'),
+    listSystemImages: () => ipcRenderer.invoke('android:list-system-images'),
+    installSystemImage: (packageId) => ipcRenderer.invoke('android:install-system-image', packageId),
+    respondToSdkInstall: (packageId, accepted) => ipcRenderer.invoke('android:sdk-install-input', packageId, accepted),
+    createAvd: (options) => ipcRenderer.invoke('android:create-avd', options),
+    deleteAvd: (name) => ipcRenderer.invoke('android:delete-avd', name),
+    renameAvd: (name, newName) => ipcRenderer.invoke('android:rename-avd', name, newName),
+    listDevices: () => ipcRenderer.invoke('android:list-devices'),
+    startEmulator: (avdName) => ipcRenderer.invoke('android:start-emulator', avdName),
+    stopEmulator: (serial) => ipcRenderer.invoke('android:stop-emulator', serial),
+    restartEmulator: (serial, avdName) => ipcRenderer.invoke('android:restart-emulator', serial, avdName),
+    attachEmulator: (options) => ipcRenderer.invoke('android:attach-emulator', options),
+    startLogcat: (serial, packageName) => ipcRenderer.invoke('android:start-logcat', serial, packageName),
+    stopLogcat: (serial) => ipcRenderer.invoke('android:stop-logcat', serial),
+    navigateDevice: (serial, action) => ipcRenderer.invoke('android:navigate-device', serial, action),
+    rotateDevice: (serial) => ipcRenderer.invoke('android:rotate-device', serial),
+    saveScreenshot: (serial, model) => ipcRenderer.invoke('android:save-screenshot', serial, model),
+    onLogcatData: (callback) => {
+      const listener = (_event, data) => callback(data);
+      ipcRenderer.on('android:logcat-data', listener);
+      return () => ipcRenderer.removeListener('android:logcat-data', listener);
+    },
+    onLogcatError: (callback) => {
+      const listener = (_event, data) => callback(data);
+      ipcRenderer.on('android:logcat-error', listener);
+      return () => ipcRenderer.removeListener('android:logcat-error', listener);
+    },
+    onProcessError: (callback) => {
+      const listener = (_event, data) => callback(data);
+      ipcRenderer.on('android:process-error', listener);
+      return () => ipcRenderer.removeListener('android:process-error', listener);
+    },
+    onSdkInstallEvent: (callback) => {
+      const listener = (_event, data) => callback(data);
+      ipcRenderer.on('android:sdk-install-event', listener);
+      return () => ipcRenderer.removeListener('android:sdk-install-event', listener);
+    },
+  },
+  scrcpy: {
+    getInfo: () => ipcRenderer.invoke('scrcpy:get-info'),
+    setPath: (scrcpyPath) => ipcRenderer.invoke('scrcpy:set-path', scrcpyPath),
+    pickPath: () => ipcRenderer.invoke('scrcpy:pick-path'),
+    start: (serial) => ipcRenderer.invoke('scrcpy:start', serial),
+    stop: (serial) => ipcRenderer.invoke('scrcpy:stop', serial),
+    restart: (serial) => ipcRenderer.invoke('scrcpy:restart', serial),
+    attachWindow: (options) => ipcRenderer.invoke('scrcpy:attach-window', options),
+    onEvent: (callback) => {
+      const listener = (_event, data) => callback(data);
+      ipcRenderer.on('scrcpy:event', listener);
+      return () => ipcRenderer.removeListener('scrcpy:event', listener);
+    },
+  },
+  flutter: {
+    getSdkInfo: () => ipcRenderer.invoke('flutter:get-sdk-info'),
+    setSdkPath: (flutterPath) => ipcRenderer.invoke('flutter:set-sdk-path', flutterPath),
+    pickSdkRoot: () => ipcRenderer.invoke('flutter:pick-sdk-root'),
+    detectProject: (workspacePath, activeFilePath) =>
+      ipcRenderer.invoke('flutter:detect-project', workspacePath, activeFilePath),
+    getRunStatus: () => ipcRenderer.invoke('flutter:get-run-status'),
+    doctor: (workspacePath) => ipcRenderer.invoke('flutter:doctor', workspacePath),
+    run: (options) => ipcRenderer.invoke('flutter:run', options),
+    rebuild: (options) => ipcRenderer.invoke('flutter:rebuild', options),
+    hotReload: (id) => ipcRenderer.invoke('flutter:hot-reload', id),
+    hotRestart: (id) => ipcRenderer.invoke('flutter:hot-restart', id),
+    stop: (id) => ipcRenderer.invoke('flutter:stop', id),
+    onEvent: (callback) => {
+      const listener = (_event, data) => callback(data);
+      ipcRenderer.on('flutter:event', listener);
+      return () => ipcRenderer.removeListener('flutter:event', listener);
+    },
+  },
+
   // Window background
   setWindowBackgroundColor: (hexColor) => {
     console.log('Preload: setWindowBackgroundColor called:', hexColor);
@@ -241,6 +403,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     console.log('Preload: deleteStore called for key:', key);
     return ipcRenderer.invoke('store-delete', key);
   },
+  broadcastSettings: (settings) => {
+    ipcRenderer.send('settings-sync:broadcast', settings);
+  },
+  onSettingsSync: (callback) => {
+    const handler = (_event, settings) => callback(settings);
+    ipcRenderer.on('settings-sync:update', handler);
+    return () => ipcRenderer.removeListener('settings-sync:update', handler);
+  },
 
   // Email verification
   onEmailVerified: (callback) => {
@@ -271,6 +441,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     console.log('Preload: readTree called for:', folderPath);
     return ipcRenderer.invoke('fs-read-tree', folderPath);
   },
+  validatePath: (folderPath) => ipcRenderer.invoke('fs-validate-path', folderPath),
   readFile: (filePath) => {
     console.log('Preload: readFile called for:', filePath);
     return ipcRenderer.invoke('fs-read-file', filePath);
@@ -354,6 +525,41 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return ipcRenderer.invoke('clone-repository', repoUrl, targetPath);
   },
 
+  // Controlled Git operations; renderer never receives arbitrary command access.
+  git: {
+    status: (workspacePath) => ipcRenderer.invoke('git:status', workspacePath),
+    initialize: (workspacePath) => ipcRenderer.invoke('git:initialize', workspacePath),
+    stage: (workspacePath, files) => ipcRenderer.invoke('git:stage', workspacePath, files),
+    stageAll: (workspacePath) => ipcRenderer.invoke('git:stageAll', workspacePath),
+    unstage: (workspacePath, file) => ipcRenderer.invoke('git:unstage', workspacePath, file),
+    unstageAll: (workspacePath) => ipcRenderer.invoke('git:unstageAll', workspacePath),
+    discard: (workspacePath, file, confirmed) => ipcRenderer.invoke('git:discard', workspacePath, file, confirmed),
+    resolveConflict: (workspacePath, file, choice) => ipcRenderer.invoke('git:resolveConflict', workspacePath, file, choice),
+    diff: (workspacePath, file, staged) => ipcRenderer.invoke('git:diff', workspacePath, file, staged),
+    commit: (workspacePath, message) => ipcRenderer.invoke('git:commit', workspacePath, message),
+    commitAll: (workspacePath, message) => ipcRenderer.invoke('git:commitAll', workspacePath, message),
+    branches: (workspacePath) => ipcRenderer.invoke('git:branches', workspacePath),
+    createBranch: (workspacePath, name) => ipcRenderer.invoke('git:createBranch', workspacePath, name),
+    renameBranch: (workspacePath, oldName, newName) => ipcRenderer.invoke('git:renameBranch', workspacePath, oldName, newName),
+    switchBranch: (workspacePath, name, confirmed) => ipcRenderer.invoke('git:switchBranch', workspacePath, name, confirmed),
+    deleteBranch: (workspacePath, name, force) => ipcRenderer.invoke('git:deleteBranch', workspacePath, name, force),
+    remotes: (workspacePath) => ipcRenderer.invoke('git:remotes', workspacePath),
+    addRemote: (workspacePath, name, url) => ipcRenderer.invoke('git:addRemote', workspacePath, name, url),
+    removeRemote: (workspacePath, name) => ipcRenderer.invoke('git:removeRemote', workspacePath, name),
+    renameRemote: (workspacePath, oldName, newName) => ipcRenderer.invoke('git:renameRemote', workspacePath, oldName, newName),
+    setRemoteUrl: (workspacePath, name, url) => ipcRenderer.invoke('git:setRemoteUrl', workspacePath, name, url),
+    fetch: (workspacePath, remote) => ipcRenderer.invoke('git:fetch', workspacePath, remote),
+    pull: (workspacePath, options) => ipcRenderer.invoke('git:pull', workspacePath, options),
+    push: (workspacePath, remote) => ipcRenderer.invoke('git:push', workspacePath, remote),
+    sync: (workspacePath, options) => ipcRenderer.invoke('git:sync', workspacePath, options),
+    history: (workspacePath, limit) => ipcRenderer.invoke('git:history', workspacePath, limit),
+    commitDetails: (workspacePath, hash) => ipcRenderer.invoke('git:commitDetails', workspacePath, hash),
+    fileHistory: (workspacePath, file, limit) => ipcRenderer.invoke('git:fileHistory', workspacePath, file, limit),
+    commitFileDiff: (workspacePath, hash, file) => ipcRenderer.invoke('git:commitFileDiff', workspacePath, hash, file),
+    graph: (workspacePath, limit) => ipcRenderer.invoke('git:graph', workspacePath, limit),
+    blame: (workspacePath, file) => ipcRenderer.invoke('git:blame', workspacePath, file),
+  },
+
   // Session persistence methods
   sessionSave: (sessionData) => {
     console.log('[Preload] sessionSave called');
@@ -390,6 +596,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openExternal: (url) => {
     console.log('[Preload] openExternal called:', url);
     return ipcRenderer.invoke('open-external', url);
+  },
+  onGitHubOAuthResult: (callback) => {
+    const handler = (_event, result) => callback(result);
+    ipcRenderer.on('github-oauth-result', handler);
+    ipcRenderer.send('github-oauth:ready');
+    return () => {
+      ipcRenderer.removeListener('github-oauth-result', handler);
+      ipcRenderer.send('github-oauth:not-ready');
+    };
   },
 
   // Prettier methods
@@ -513,6 +728,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Snapshot API
   snapshot: snapshotApi,
+  apiTraffic: apiTrafficApi,
+  extensions: extensionsApi,
 });
 
 console.log('Preload: electronAPI exposed to window');

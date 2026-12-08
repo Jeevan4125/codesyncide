@@ -9,7 +9,7 @@
 // system expects (as a VirtualTab renderer, or a special OpenFile kind).
 
 import React, { useRef, useCallback, useEffect, useState } from "react";
-import { DiffEditor, type DiffOnMount } from "@monaco-editor/react";
+import MonacoDiffView from "./MonacoDiffView";
 import type * as monacoEditor from "monaco-editor";
 import { getMonacoTheme } from "../../monacoSetup";
 import { X, GitBranch, ChevronLeft, ChevronRight, Copy, Check } from "lucide-react";
@@ -98,7 +98,7 @@ const DiffTab: React.FC<DiffTabProps> = ({
     };
   }, []);
 
-  const handleMount: DiffOnMount = useCallback((editor) => {
+  const handleMount = useCallback((editor: monacoEditor.editor.IStandaloneDiffEditor) => {
     diffEditorRef.current = editor;
     editor.updateOptions({
       renderSideBySide: true,
@@ -310,8 +310,7 @@ const DiffTab: React.FC<DiffTabProps> = ({
 
       {/* Diff editor */}
       <div className="flex-1 overflow-hidden" style={{ borderRadius: "0 0 12px 12px" }}>
-        <DiffEditor
-          height="100%"
+        <MonacoDiffView
           language={language}
           original={oldContent}
           modified={modifiedContent}

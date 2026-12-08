@@ -6,14 +6,19 @@
   "type": "module",
   "scripts": {
     "dev": "nodemon src/server.js",
-    "start": "node src/server.js"
+    "start": "node src/server.js",
+    "migrate:c2x-registry": "node scripts/migrateC2xRegistry.js",
+    "bootstrap:c2x-registry": "node scripts/bootstrapC2xRegistry.js",
+    "test:c2x-registry": "node --test src/modules/c2x-registry/*.test.js",
+    "test:collaboration": "node --test src/modules/team-collaboration/tests/sharedWorkspace.test.js"
   },
   "dependencies": {
+    "@livekit/protocol": "^1.53.1",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-search": "^0.16.0",
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/xterm": "^6.0.0",
-    "bcrypt": "^5.1.1",
+    "bcrypt": "^6.0.0",
     "chokidar": "^5.0.0",
     "cors": "^2.8.5",
     "dotenv": "^16.6.1",
@@ -21,20 +26,21 @@
     "express-rate-limit": "^7.5.1",
     "groq-sdk": "^0.5.0",
     "jsonwebtoken": "^9.0.3",
+    "livekit-server-sdk": "^2.19.2",
     "node-pty": "^1.1.0",
-    "nodemailer": "^9.0.3",
+    "nodemailer": "^10.4.0",
     "pg": "^8.22.0",
-    "resend": "^3.0.0",
     "socket.io": "^4.8.3",
     "socket.io-adapter": "^2.5.8",
     "socket.io-client": "^4.8.3",
     "sqlite": "^5.1.1",
     "sqlite3": "^6.0.1",
-    "uuid": "^9.0.1",
-    "zod": "^3.22.4"
+    "uuid": "^11.1.1",
+    "yauzl": "^2.10.0",
+    "yjs": "^13.6.33",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "electron-rebuild": "^3.2.9",
     "nodemon": "^3.1.0"
   }
 }

@@ -42,6 +42,14 @@ export {
 } from "./utils/formatters";
 
 export {
+  toolRegistry,
+  executeAgentWorkflow,
+  buildQueryFromPrompt,
+} from "./services/agentService";
+
+export type { AgentMode, AgentStatus, AgentToolEvent, AgentApprovalRequest } from "./services/agentService";
+
+export {
   isValidMessage,
   isValidCode,
   isValidLanguage,

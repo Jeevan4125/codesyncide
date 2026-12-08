@@ -39,23 +39,11 @@ const NotificationBell: React.FC = () => {
     }
   }, [isOpen, closeDropdown]);
 
-  // Brief bell-shake + chime whenever a new notification arrives, regardless
-  // of which Hub tab is currently open (this component is always mounted).
+  // Briefly animate the bell whenever the notification service emits an event.
   useEffect(() => {
     const handleNew = () => {
       setJustPulsed(true);
       window.setTimeout(() => setJustPulsed(false), 600);
-
-      const soundEnabled = localStorage.getItem('codesync.notifications.sound') !== 'off';
-      if (soundEnabled) {
-        try {
-          const audio = new Audio('/sounds/notify.mp3');
-          audio.volume = 0.4;
-          void audio.play();
-        } catch {
-          // Non-fatal — sound is a nice-to-have.
-        }
-      }
     };
     notificationService.on('notification', handleNew);
     return () => notificationService.off('notification', handleNew);

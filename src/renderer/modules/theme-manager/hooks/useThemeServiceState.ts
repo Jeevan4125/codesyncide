@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ThemeService } from "../services/ThemeService";
 
 /**
@@ -19,11 +19,18 @@ export function useThemeServiceState() {
     return unsubscribe;
   }, []);
 
+  const recentColorThemes = ThemeService.getRecentColorThemes();
+  const recentIconThemes = ThemeService.getRecentIconThemes();
+  const recentColorThemeKey = recentColorThemes.map((theme) => theme.id).join("\0");
+  const recentIconThemeKey = recentIconThemes.map((theme) => theme.id).join("\0");
+  const stableRecentColorThemes = useMemo(() => recentColorThemes, [recentColorThemeKey]);
+  const stableRecentIconThemes = useMemo(() => recentIconThemes, [recentIconThemeKey]);
+
   return {
     currentColorTheme: ThemeService.getCurrentColorTheme(),
     currentIconTheme: ThemeService.getCurrentIconTheme(),
     currentProductIconTheme: ThemeService.getCurrentProductIconTheme(),
-    recentColorThemes: ThemeService.getRecentColorThemes(),
-    recentIconThemes: ThemeService.getRecentIconThemes(),
+    recentColorThemes: stableRecentColorThemes,
+    recentIconThemes: stableRecentIconThemes,
   };
 }

@@ -1,9 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   MessageSquare,
   ListChecks,
-  Activity,
-  Bell,
   X,
 } from 'lucide-react';
 import { useCollaboration } from '../context/CollaborationContext';
@@ -11,58 +9,85 @@ import { useChat } from '../hooks/useChat';
 import { useTasks } from '../hooks/useTasks';
 import ChatPanel from './ChatPanel';
 import TaskBoard from './TaskBoard';
-import ActivityTimeline from './ActivityTimeline';
 
 interface CollaborationSidebarProps {
   isOpen: boolean;
-  onToggle: () => void;
   onClose: () => void;
+  onRestore: () => void;
 }
 
-type TabType = 'chat' | 'tasks' | 'activity' | 'notifications';
+type TabType = 'chat' | 'tasks';
 
 const CollaborationSidebar: React.FC<CollaborationSidebarProps> = ({
   isOpen,
-  onToggle,
   onClose,
+  onRestore,
 }) => {
   const [activeTab, setActiveTab] = useState<TabType>('chat');
+  const [targetMessageId, setTargetMessageId] = useState<string | null>(null);
   const { participants, room, isInRoom } = useCollaboration();
   const { messages } = useChat();
   const { tasks } = useTasks();
 
+  useEffect(() => {
+    const openRoomChat = (event: Event) => {
+      const { roomId, messageId } =
+        (event as CustomEvent<{ roomId?: string; messageId?: string }>).detail || {};
+      if (roomId && room?.id !== roomId) return;
+      setActiveTab('chat');
+      setTargetMessageId(messageId || null);
+    };
+    window.addEventListener('c2x:open-room-chat', openRoomChat);
+    return () => window.removeEventListener('c2x:open-room-chat', openRoomChat);
+  }, [room?.id]);
+
   const tabs = [
     { id: 'chat' as TabType, icon: MessageSquare, label: 'Chat', count: messages?.length || 0 },
     { id: 'tasks' as TabType, icon: ListChecks, label: 'Tasks', count: tasks?.length || 0 },
-    { id: 'activity' as TabType, icon: Activity, label: 'Activity' },
-    { id: 'notifications' as TabType, icon: Bell, label: 'Notifications' },
   ];
 
-  if (!isOpen || !isInRoom) return null;
+  if (!isInRoom) return null;
+
+  if (!isOpen) {
+    return (
+      <>
+        <style>{`
+          @keyframes c2x-chat-dock-in {
+            0% { opacity: 0; transform: translate3d(0, -100px, 0) scale(.7); }
+            42% { opacity: 1; transform: translate3d(0, 12px, 0) scale(1.06); }
+            58% { transform: translate3d(0, -22px, 0) scale(.98); }
+            72% { transform: translate3d(0, 8px, 0) scale(1.02); }
+            84% { transform: translate3d(0, -9px, 0) scale(.995); }
+            93% { transform: translate3d(0, 3px, 0) scale(1.005); }
+            100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+          }
+          @media (prefers-reduced-motion: reduce) {
+            .c2x-chat-dock { animation: none !important; }
+          }
+        `}</style>
+        <button
+          type="button"
+          onClick={onRestore}
+          aria-label="Reopen collaboration chat"
+          title="Reopen collaboration chat"
+          className="c2x-chat-dock fixed bottom-12 right-4 z-[80] flex h-12 w-12 items-center justify-center rounded-full border border-indigo-300/30 bg-indigo-600 text-white shadow-md transition duration-200 hover:scale-110 hover:bg-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
+          style={{
+            animation: "c2x-chat-dock-in 1.1s cubic-bezier(.22,1,.36,1) both",
+          }}
+        >
+          <MessageSquare size={20} strokeWidth={2.2} />
+          <span className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-[#111318] bg-emerald-400" />
+        </button>
+      </>
+    );
+  }
 
   const renderContent = () => {
     switch (activeTab) {
       case 'chat':
-        return <ChatPanel />;
+        return <ChatPanel targetMessageId={targetMessageId} />;
       case 'tasks':
         return <TaskBoard />;
-      case 'activity':
-        return <ActivityTimeline />;
-      case 'notifications':
-        return (
-          <div className="h-full flex flex-col">
-            <div className="px-3 py-2 border-b border-border flex-shrink-0">
-              <span className="text-[10px] font-medium text-secondary/70 uppercase tracking-wider">
-                Notifications
-              </span>
-            </div>
-            <div className="flex-1 overflow-y-auto p-3">
-              <div className="text-center py-8 text-secondary/40 text-xs">
-                No notifications yet
-              </div>
-            </div>
-          </div>
-        );
       default:
         return null;
     }

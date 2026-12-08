@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import type { FormEvent } from 'react';
 import { RefreshCw, ExternalLink, X, ArrowLeft, ArrowRight, Home } from 'lucide-react';
 
 interface WebViewProps {
@@ -225,7 +226,7 @@ const WebView: React.FC<WebViewProps> = ({ url, onClose, onOpenExternal }) => {
   }, [callWebviewMethod, url]);
 
   // Handle address bar navigation
-  const handleAddressBarSubmit = useCallback((e: React.FormEvent) => {
+  const handleAddressBarSubmit = useCallback((e: FormEvent) => {
     e.preventDefault();
     const value = addressBarValue.trim();
     if (!value) return;

@@ -1,0 +1,2 @@
+export const MAX_SHARED_FILE_BYTES = 1024 * 1024;
+export const MAX_SHARED_PROJECT_BYTES = 8 * 1024 * 1024;

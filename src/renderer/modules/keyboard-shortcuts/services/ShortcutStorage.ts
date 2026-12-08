@@ -14,6 +14,8 @@
  * deltas from defaults into keybindings.json.
  */
 
+import { normalizeKeybinding } from "./ShortcutResolver";
+
 const STORAGE_KEY = "codesync.keybindings.user";
 
 export interface UserKeybindingEntry {
@@ -30,11 +32,20 @@ function safeParse(raw: string | null): UserKeybindingEntry[] {
   try {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (x): x is UserKeybindingEntry =>
-        x && typeof x === "object" && typeof x.id === "string",
-    );
-  } catch {
+    return parsed.flatMap((entry): UserKeybindingEntry[] => {
+      if (!entry || typeof entry !== "object" || typeof entry.id !== "string") return [];
+      if (entry.key === null) return [{ id: entry.id, key: null }];
+      if (typeof entry.key !== "string") return [];
+      const key = normalizeKeybinding(entry.key);
+      if (!key) return [];
+      return [{
+        id: entry.id,
+        key,
+        ...(typeof entry.when === "string" ? { when: entry.when } : {}),
+      }];
+    });
+  } catch (error) {
+    console.error("Could not parse saved keyboard shortcuts:", error);
     return [];
   }
 }
@@ -59,8 +70,8 @@ class ShortcutStorageImpl {
         STORAGE_KEY,
         JSON.stringify(this.entries, null, 2),
       );
-    } catch {
-      // Storage full/unavailable - fail silently, in-memory state still works.
+    } catch (error) {
+      console.error("Could not persist keyboard shortcuts to local storage:", error);
     }
   }
 
@@ -79,8 +90,12 @@ class ShortcutStorageImpl {
 
   /** Set/replace a custom keybinding for a command (rebind). */
   setKeybinding(id: string, key: string, when?: string): void {
+    const normalizedKey = normalizeKeybinding(key);
+    if (!normalizedKey) {
+      throw new Error(`Invalid keybinding for command "${id}": ${key}`);
+    }
     const next = this.entries.filter((e) => e.id !== id);
-    next.push({ id, key, ...(when ? { when } : {}) });
+    next.push({ id, key: normalizedKey, ...(when ? { when } : {}) });
     this.entries = next;
     this.persist();
     this.emitChange();
@@ -105,16 +120,27 @@ class ShortcutStorageImpl {
   /** Replace the entire store, e.g. from the JSON editor or an import. Returns false if invalid. */
   setAll(entries: unknown): boolean {
     if (!Array.isArray(entries)) return false;
-    const valid = entries.every(
-      (e) =>
-        e &&
-        typeof e === "object" &&
-        typeof (e as UserKeybindingEntry).id === "string" &&
-        (((e as UserKeybindingEntry).key === null) ||
-          typeof (e as UserKeybindingEntry).key === "string"),
-    );
-    if (!valid) return false;
-    this.entries = entries as UserKeybindingEntry[];
+    const normalized: UserKeybindingEntry[] = [];
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object") return false;
+      const candidate = entry as Record<string, unknown>;
+      if (typeof candidate.id !== "string") return false;
+      if (candidate.key === null) {
+        normalized.push({ id: candidate.id, key: null });
+        continue;
+      }
+      if (typeof candidate.key !== "string") return false;
+      const key = normalizeKeybinding(candidate.key);
+      if (!key || (candidate.when !== undefined && typeof candidate.when !== "string")) {
+        return false;
+      }
+      normalized.push({
+        id: candidate.id,
+        key,
+        ...(typeof candidate.when === "string" ? { when: candidate.when } : {}),
+      });
+    }
+    this.entries = normalized;
     this.persist();
     this.emitChange();
     return true;

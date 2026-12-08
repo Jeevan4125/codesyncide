@@ -49,7 +49,7 @@ export const MessageSchema = z.object({
   guest_id: z.string().nullable(),
   username: z.string(),
   content: z.string().max(10000),
-  message_type: z.enum(['chat', 'system', 'announcement']).default('chat'),
+  message_type: z.enum(['chat', 'system', 'announcement', 'attachment']).default('chat'),
   is_pinned: z.boolean().default(false),
   parent_id: z.string().uuid().nullable(),
   created_at: z.date(),
@@ -99,7 +99,7 @@ export const JoinRoomInputSchema = z.object({
 export const SendMessageInputSchema = z.object({
   room_id: z.string().uuid(),
   content: z.string().min(1).max(10000),
-  message_type: z.enum(['chat', 'announcement']).default('chat'),
+  message_type: z.enum(['chat', 'announcement', 'attachment']).default('chat'),
   parent_id: z.string().uuid().nullable(),
 });
 

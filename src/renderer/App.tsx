@@ -18,6 +18,7 @@ import Documentation from './components/Documentation';
 import { AIProvider } from './modules/ai-assistant';
 import { CollaborationProvider } from './modules/team-collaboration';
 import { ThemeProvider } from './modules/theme-manager';
+import NotificationSoundListener from './components/NotificationSoundListener';
 
 console.log('App.tsx loaded!');
 
@@ -30,6 +31,7 @@ const App: React.FC = () => {
         <AIProvider>
           <CollaborationProvider>
             <div className="h-screen w-screen flex flex-col bg-background text-primary overflow-hidden">
+              <NotificationSoundListener />
               <TitleBar />
               <div className="flex-1 overflow-hidden">
                 <Routes>

@@ -16,6 +16,20 @@ const DebugPanel: React.FC = () => {
   }, [activeTerminalId]);
 
   useEffect(() => {
+    const handleExtensionOutput = (event: Event) => {
+      const { extensionId, message } = (event as CustomEvent<{
+        extensionId: string;
+        message: string;
+      }>).detail;
+      setOutput((current) =>
+        `${current}${current ? '\n' : ''}[${extensionId}] ${message}`.slice(-200000),
+      );
+    };
+    window.addEventListener('c2x-extension-debug-output', handleExtensionOutput);
+    return () => window.removeEventListener('c2x-extension-debug-output', handleExtensionOutput);
+  }, []);
+
+  useEffect(() => {
     outputRef.current?.scrollTo({ top: outputRef.current.scrollHeight });
   }, [output]);
 

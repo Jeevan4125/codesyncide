@@ -10,9 +10,7 @@
 
 // Generate a unique guest ID
 export const generateGuestId = (): string => {
-  const timestamp = Date.now().toString(36);
-  const random = Math.random().toString(36).substring(2, 8);
-  return `guest_${timestamp}_${random}`;
+  return `guest_${globalThis.crypto.randomUUID()}`;
 };
 
 // Guest user interface

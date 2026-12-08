@@ -15,6 +15,8 @@ export interface WorkspaceSession {
     language: string;
     isUntitled?: boolean;
     groupId?: string;
+    content?: string;
+    isDirty?: boolean;
   }>;
   activeEditorId: string | null;
   sidebarVisible: boolean;
@@ -205,6 +207,8 @@ class WorkspaceSessionService {
         language: file.language || 'plaintext',
         isUntitled: file.isUntitled || false,
         groupId: (file as any).groupId || 'default',
+        content: file.content,
+        isDirty: file.isDirty,
       })),
       activeEditorId: activeFileId,
       sidebarVisible,

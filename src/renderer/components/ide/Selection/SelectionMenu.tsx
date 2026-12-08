@@ -52,7 +52,7 @@ export const SelectionMenuItems = ({
     { label: 'Copy Line Down', shortcut: 'Shift+Alt+↓', action: onCopyLineDown },
     { label: 'Move Line Up', shortcut: 'Alt+↑', action: onMoveLineUp },
     { label: 'Move Line Down', shortcut: 'Alt+↓', action: onMoveLineDown },
-    { label: 'Duplicate Selection', shortcut: 'Ctrl+Shift+D', action: onDuplicateSelection },
+    { label: 'Duplicate Selection', shortcut: 'Ctrl+Alt+D', action: onDuplicateSelection },
     { label: '---' },
     { label: 'Add Cursor Above', shortcut: 'Ctrl+Alt+↑', action: onAddCursorAbove },
     { label: 'Add Cursor Below', shortcut: 'Ctrl+Alt+↓', action: onAddCursorBelow },

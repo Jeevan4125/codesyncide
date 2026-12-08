@@ -1,7 +1,9 @@
 // src/renderer/ide/GoTo/GoToFileModal.tsx
 
-import React, { useState, useEffect, useRef } from 'react';
-import { X, Search, File, Folder, ChevronRight } from 'lucide-react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { X, Search, ChevronRight } from 'lucide-react';
+import { getFileIcon, getFolderIcon } from '../../../utils/fileIcons';
+import { useIconThemeId } from '../../../modules/theme-manager';
 
 interface FileItem {
   id: string;
@@ -18,8 +20,8 @@ interface GoToFileModalProps {
 }
 
 const GoToFileModal: React.FC<GoToFileModalProps> = ({ isOpen, onClose, files, onFileSelect }) => {
+  const iconThemeId = useIconThemeId();
   const [searchQuery, setSearchQuery] = useState('');
-  const [filteredFiles, setFilteredFiles] = useState<FileItem[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -30,34 +32,43 @@ const GoToFileModal: React.FC<GoToFileModalProps> = ({ isOpen, onClose, files, o
         inputRef.current?.focus();
         inputRef.current?.select();
       }, 100);
-      setSearchQuery('');
-      setSelectedIndex(0);
     }
   }, [isOpen]);
 
-  useEffect(() => {
+  const filteredFiles = useMemo(() => {
+    const list = files || [];
     if (!searchQuery.trim()) {
-      // Show all files when no search query
-      setFilteredFiles(files.filter((f) => f.type === 'file'));
-    } else {
-      const query = searchQuery.toLowerCase();
-      const filtered = files.filter((file) => {
-        const nameMatch = file.name.toLowerCase().includes(query);
-        const pathMatch = file.path.toLowerCase().includes(query);
-        return nameMatch || pathMatch;
-      });
-      // Sort: exact matches first, then by name
-      filtered.sort((a, b) => {
-        const aExact = a.name.toLowerCase() === query;
-        const bExact = b.name.toLowerCase() === query;
-        if (aExact && !bExact) return -1;
-        if (!aExact && bExact) return 1;
-        return a.name.localeCompare(b.name);
-      });
-      setFilteredFiles(filtered);
+      return list.filter((f) => f.type === 'file');
     }
-    setSelectedIndex(0);
+    const query = searchQuery.toLowerCase();
+    const filtered = list.filter((file) => {
+      const nameMatch = file.name.toLowerCase().includes(query);
+      const pathMatch = file.path.toLowerCase().includes(query);
+      return nameMatch || pathMatch;
+    });
+    filtered.sort((a, b) => {
+      const aExact = a.name.toLowerCase() === query;
+      const bExact = b.name.toLowerCase() === query;
+      if (aExact && !bExact) return -1;
+      if (!aExact && bExact) return 1;
+      return a.name.localeCompare(b.name);
+    });
+    return filtered;
   }, [searchQuery, files]);
+
+  useEffect(() => {
+    setSelectedIndex(0);
+  }, [searchQuery]);
+
+  const onCloseRef = useRef(onClose);
+  const onFileSelectRef = useRef(onFileSelect);
+  const filteredFilesRef = useRef(filteredFiles);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+    onFileSelectRef.current = onFileSelect;
+    filteredFilesRef.current = filteredFiles;
+  });
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -66,7 +77,7 @@ const GoToFileModal: React.FC<GoToFileModalProps> = ({ isOpen, onClose, files, o
       switch (e.key) {
         case 'ArrowDown':
           e.preventDefault();
-          setSelectedIndex((prev) => (prev < filteredFiles.length - 1 ? prev + 1 : prev));
+          setSelectedIndex((prev) => (prev < filteredFilesRef.current.length - 1 ? prev + 1 : prev));
           break;
         case 'ArrowUp':
           e.preventDefault();
@@ -74,21 +85,21 @@ const GoToFileModal: React.FC<GoToFileModalProps> = ({ isOpen, onClose, files, o
           break;
         case 'Enter':
           e.preventDefault();
-          if (filteredFiles[selectedIndex]) {
-            onFileSelect(filteredFiles[selectedIndex].id);
-            onClose();
+          if (filteredFilesRef.current[selectedIndex]) {
+            onFileSelectRef.current(filteredFilesRef.current[selectedIndex].id);
+            onCloseRef.current();
           }
           break;
         case 'Escape':
           e.preventDefault();
-          onClose();
+          onCloseRef.current();
           break;
       }
     };
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, filteredFiles, selectedIndex, onFileSelect, onClose]);
+  }, [isOpen, selectedIndex]);
 
   // Scroll selected item into view
   useEffect(() => {
@@ -101,36 +112,6 @@ const GoToFileModal: React.FC<GoToFileModalProps> = ({ isOpen, onClose, files, o
   }, [selectedIndex]);
 
   if (!isOpen) return null;
-
-  const getFileIcon = (file: FileItem) => {
-    if (file.type === 'folder') return <Folder size={16} className="text-yellow-500" />;
-    // Get file extension
-    const ext = file.name.split('.').pop()?.toLowerCase();
-    switch (ext) {
-      case 'ts':
-      case 'tsx':
-        return <File size={16} className="text-blue-400" />;
-      case 'js':
-      case 'jsx':
-        return <File size={16} className="text-yellow-400" />;
-      case 'css':
-        return <File size={16} className="text-purple-400" />;
-      case 'html':
-        return <File size={16} className="text-orange-400" />;
-      case 'json':
-        return <File size={16} className="text-green-400" />;
-      case 'md':
-        return <File size={16} className="text-gray-400" />;
-      case 'py':
-        return <File size={16} className="text-blue-500" />;
-      case 'go':
-        return <File size={16} className="text-cyan-400" />;
-      case 'rs':
-        return <File size={16} className="text-orange-500" />;
-      default:
-        return <File size={16} className="text-secondary" />;
-    }
-  };
 
   const getFileTypeLabel = (file: FileItem) => {
     if (file.type === 'folder') return 'Folder';
@@ -192,7 +173,11 @@ const GoToFileModal: React.FC<GoToFileModalProps> = ({ isOpen, onClose, files, o
                     : 'hover:bg-btn-hover text-secondary hover:text-primary'
                 }`}
               >
-                <span className="flex-shrink-0">{getFileIcon(file)}</span>
+                <span className="flex-shrink-0">
+                  {file.type === 'folder'
+                    ? getFolderIcon(file.name, false, iconThemeId)
+                    : getFileIcon(file.name, iconThemeId)}
+                </span>
                 <div className="flex-1 text-left min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="text-sm truncate">{file.name}</span>

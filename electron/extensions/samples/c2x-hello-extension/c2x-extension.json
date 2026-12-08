@@ -1,0 +1,20 @@
+{
+  "id": "c2x.hello",
+  "name": "C2X Hello Extension",
+  "publisher": "c2x",
+  "version": "1.0.0",
+  "description": "A native C2X extension API sample.",
+  "main": "main.mjs",
+  "c2xApiVersion": "^1.0.0",
+  "activationEvents": ["onStartupFinished", "onCommand:c2x.hello.sayHello"],
+  "dependencies": [],
+  "permissions": ["commands", "window.message"],
+  "contributes": {
+    "commands": [
+      {
+        "command": "c2x.hello.sayHello",
+        "title": "C2X Hello Extension: Say Hello"
+      }
+    ]
+  }
+}

@@ -1,6 +1,7 @@
 // src/renderer/modules/team-collaboration/components/CreateRoomModal.tsx
 
 import React, { useState } from "react";
+import type { FormEvent } from "react";
 import { X, Plus, Globe, Lock, Users, Eye } from "lucide-react";
 import { useRoom } from "../hooks/useRoom";
 
@@ -42,7 +43,7 @@ const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
     "plaintext",
   ];
 
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!roomName.trim()) {
       setError("Room name is required");

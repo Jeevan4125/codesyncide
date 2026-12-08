@@ -264,7 +264,11 @@ export interface TeamAnalyticsData {
   recentEvents?: AuditEvent[];
 }
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const getRawServerUrl = () => {
+  const url = (import.meta.env.VITE_API_URL as string) || 'http://localhost:5000';
+  return url.replace(/\/+$/, '').replace(/\/api$/, '');
+};
+const API_BASE = `${getRawServerUrl()}/api`;
 
 async function getToken(): Promise<string | null> {
   try {
@@ -279,7 +283,7 @@ async function getToken(): Promise<string | null> {
 
 export async function fetchTeamAnalytics(options: { days?: number; from?: string; to?: string } | number): Promise<TeamAnalyticsData> {
   const token = await getToken();
-  let queryUrl = `${API_BASE}/api/analytics/team`;
+  let queryUrl = `${API_BASE}/analytics/team`;
   
   if (typeof options === 'number') {
     queryUrl += `?days=${options}`;
@@ -312,7 +316,7 @@ export async function recordAnalyticsEvent(event: {
     const token = await getToken();
     if (!token) return false;
 
-    const res = await fetch(`${API_BASE}/api/analytics/events`, {
+    const res = await fetch(`${API_BASE}/analytics/events`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -332,7 +336,7 @@ export async function sendAnalyticsHeartbeat(isEngaged: boolean = true, source: 
     const token = await getToken();
     if (!token) return false;
 
-    const res = await fetch(`${API_BASE}/api/analytics/heartbeat`, {
+    const res = await fetch(`${API_BASE}/analytics/heartbeat`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -348,7 +352,7 @@ export async function sendAnalyticsHeartbeat(isEngaged: boolean = true, source: 
 
 export async function fetchTeamFileActivity(filters?: FileActivityFilters): Promise<FileActivityResponse> {
   const token = await getToken();
-  let queryUrl = `${API_BASE}/api/analytics/team-activity`;
+  let queryUrl = `${API_BASE}/analytics/team-activity`;
   
   if (filters) {
     const params = new URLSearchParams();
@@ -380,7 +384,7 @@ export async function fetchTeamFileActivity(filters?: FileActivityFilters): Prom
 
 export async function fetchTeamFileActivitySummary(filters?: { days?: number; from?: string; to?: string }): Promise<FileActivitySummary> {
   const token = await getToken();
-  let queryUrl = `${API_BASE}/api/analytics/team-activity/summary`;
+  let queryUrl = `${API_BASE}/analytics/team-activity/summary`;
 
   if (filters) {
     const params = new URLSearchParams();
@@ -403,7 +407,7 @@ export async function fetchTeamFileActivitySummary(filters?: { days?: number; fr
 
 export async function fetchTeamFileActivityFiles(filters?: { days?: number; from?: string; to?: string }): Promise<FileSummaryItem[]> {
   const token = await getToken();
-  let queryUrl = `${API_BASE}/api/analytics/team-activity/files`;
+  let queryUrl = `${API_BASE}/analytics/team-activity/files`;
 
   if (filters) {
     const params = new URLSearchParams();

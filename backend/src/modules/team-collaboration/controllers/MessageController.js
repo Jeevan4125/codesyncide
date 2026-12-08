@@ -14,6 +14,12 @@ export const sendMessage = async (req, res) => {
         errors: validation.error,
       });
     }
+    if (validation.data.message_type === "attachment") {
+      return res.status(400).json({
+        success: false,
+        message: "Attachments must be sent through the authorized room chat connection.",
+      });
+    }
 
     console.log("📝 Sending message:", validation.data);
     console.log("User:", userId, username);
@@ -87,7 +93,12 @@ export const togglePin = async (req, res) => {
   try {
     const { messageId } = req.params;
 
-    const message = await MessageService.togglePin(messageId);
+    const message = await MessageService.togglePin(
+      messageId,
+      req.user?.id,
+      null,
+      req.roomParticipant?.role,
+    );
 
     return res.status(200).json({
       success: true,
@@ -95,7 +106,7 @@ export const togglePin = async (req, res) => {
     });
   } catch (error) {
     console.error("Toggle pin error:", error);
-    return res.status(400).json({
+    return res.status(error.message?.includes("Only the author") ? 403 : 400).json({
       success: false,
       message: error.message || "Failed to toggle pin",
     });

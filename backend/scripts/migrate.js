@@ -128,7 +128,7 @@ CREATE TABLE IF NOT EXISTS room_messages (
     guest_id TEXT,
     username TEXT NOT NULL,
     content TEXT NOT NULL,
-    message_type TEXT CHECK(message_type IN ('chat', 'system', 'announcement')) DEFAULT 'chat',
+    message_type TEXT CHECK(message_type IN ('chat', 'system', 'announcement', 'attachment')) DEFAULT 'chat',
     is_pinned BOOLEAN DEFAULT FALSE,
     parent_id TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

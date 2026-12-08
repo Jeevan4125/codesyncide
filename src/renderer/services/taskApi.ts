@@ -5,8 +5,12 @@
 import { io, Socket } from 'socket.io-client';
 import { CodeSyncTask, TaskStatus, TaskPriority, TaskFileReference } from '../types/task';
 
-const API_BASE = process.env.CODESYNC_API_BASE || 'http://localhost:5000/api';
-const SOCKET_URL = process.env.CODESYNC_SOCKET_URL || 'http://localhost:5000';
+const getRawServerUrl = () => {
+  const url = (import.meta.env.VITE_API_URL as string) || 'http://localhost:5000';
+  return url.replace(/\/+$/, '').replace(/\/api$/, '');
+};
+const API_BASE = `${getRawServerUrl()}/api`;
+const SOCKET_URL = getRawServerUrl();
 
 let socket: Socket | null = null;
 

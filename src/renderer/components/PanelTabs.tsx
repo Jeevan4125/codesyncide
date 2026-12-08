@@ -34,12 +34,12 @@ const TABS: { id: PanelTab; label: string; icon: React.ElementType }[] = [
 ];
 
 const barClass =
-  "flex items-center h-[36px] bg-[var(--vsc-panel-background)] border-b border-[var(--vsc-panel-border)] select-none flex-shrink-0 box-border overflow-visible relative z-10 rounded-t-xl";
+  "flex items-center h-[40px] bg-[var(--vsc-panel-background)] border-b border-[var(--vsc-panel-border)] select-none flex-shrink-0 box-border overflow-visible relative z-10 rounded-t-xl";
 
-const iconBarClass = "flex items-center h-full gap-0.5 pr-1 bg-[var(--vsc-panel-background)]";
+const iconBarClass = "flex min-w-0 items-center h-full gap-1 px-2 bg-[var(--vsc-panel-background)]";
 
 const panelBtnClass =
-  "p-1 rounded-md text-[var(--vsc-panel-inactive-title-foreground)] hover:text-[var(--vsc-panel-active-title-foreground)] hover:bg-[var(--vsc-menu-selection-background)] transition-colors duration-100";
+  "flex h-8 w-8 items-center justify-center rounded-md text-[var(--vsc-panel-inactive-title-foreground)] hover:text-[var(--vsc-panel-active-title-foreground)] hover:bg-[var(--vsc-menu-selection-background)] transition-colors duration-100";
 
 const PanelTabs: React.FC<PanelTabsProps> = ({
   activeTab,
@@ -111,7 +111,7 @@ const PanelTabs: React.FC<PanelTabsProps> = ({
             onDuplicate={() => { if(activeTerminalId) duplicateTerminal(activeTerminalId) }}
           />
 
-          <div className="w-px h-4 bg-[var(--vsc-panel-border)] shrink-0 mx-0.5" />
+          <div className="w-px h-5 bg-[var(--vsc-panel-border)] shrink-0 mx-1" />
 
           {/* Settings Button */}
           <button
@@ -119,25 +119,25 @@ const PanelTabs: React.FC<PanelTabsProps> = ({
             title="Terminal Settings"
             className={panelBtnClass}
           >
-            <Settings size={13} />
+            <Settings size={16} />
           </button>
 
-          <div className="w-px h-4 bg-[var(--vsc-panel-border)] shrink-0 mx-0.5" />
+          <div className="w-px h-5 bg-[var(--vsc-panel-border)] shrink-0 mx-1" />
 
-          <div className="flex items-center h-full gap-0.5 pr-1">
+          <div className="flex items-center h-full gap-1 pr-1">
             <button
               onClick={onToggleCollapse}
               title={isCollapsed ? "Restore Panel" : "Collapse Panel"}
               className={panelBtnClass}
             >
-              {isCollapsed ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              {isCollapsed ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
             </button>
             <button
               onClick={onToggleMaximize}
               title={isMaximized ? "Restore Panel Size" : "Maximize Panel"}
               className={panelBtnClass}
             >
-              <Square size={11} />
+              <Square size={15} />
             </button>
             {onClose && (
               <button
@@ -145,7 +145,7 @@ const PanelTabs: React.FC<PanelTabsProps> = ({
                 title="Close Panel"
                 className={panelBtnClass}
               >
-                <X size={13} />
+                <X size={16} />
               </button>
             )}
           </div>
@@ -158,14 +158,14 @@ const PanelTabs: React.FC<PanelTabsProps> = ({
               title={isCollapsed ? "Restore Panel" : "Collapse Panel"}
               className={panelBtnClass}
             >
-              {isCollapsed ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              {isCollapsed ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
             </button>
             <button
               onClick={onToggleMaximize}
               title={isMaximized ? "Restore Panel Size" : "Maximize Panel"}
               className={panelBtnClass}
             >
-              <Square size={11} />
+              <Square size={15} />
             </button>
             {onClose && (
               <button
@@ -173,7 +173,7 @@ const PanelTabs: React.FC<PanelTabsProps> = ({
                 title="Close Panel"
                 className={panelBtnClass}
               >
-                <X size={13} />
+                <X size={16} />
               </button>
             )}
           </div>

@@ -28,6 +28,13 @@ export interface SettingDefinition {
   step?: number;
 }
 
+export function supportsWorkspaceScope(definition: SettingDefinition): boolean {
+  return definition.scope === "workspace" ||
+    definition.id.startsWith("editor.") ||
+    definition.id.startsWith("files.") ||
+    definition.id.startsWith("breadcrumbs.");
+}
+
 export type SettingCategoryId =
   | "commonlyUsed"
   | "textEditor"
@@ -37,6 +44,7 @@ export type SettingCategoryId =
   | "application"
   | "security"
   | "extensions"
+  | "notifications"
   | "chat";
 
 export interface SettingCategoryDefinition {
@@ -53,6 +61,7 @@ export const SETTING_CATEGORIES: SettingCategoryDefinition[] = [
   { id: "application", label: "Application" },
   { id: "security", label: "Security" },
   { id: "extensions", label: "Extensions" },
+  { id: "notifications", label: "Notifications" },
   { id: "chat", label: "Chat" },
 ];
 
@@ -116,6 +125,16 @@ const ICON_THEME_OPTIONS: SettingOption[] = [
 ];
 
 export const SETTINGS_SCHEMA: SettingDefinition[] = [
+  {
+    id: "editor.inlineDiagnostics",
+    label: "Editor: Inline Diagnostics",
+    description:
+      "Show diagnostic messages inline at their source ranges without changing document text.",
+    type: "boolean",
+    default: true,
+    category: "textEditor",
+    scope: "user",
+  },
   {
     id: "editor.fontSize",
     label: "Font Size",
@@ -435,11 +454,35 @@ export const SETTINGS_SCHEMA: SettingDefinition[] = [
     scope: "user",
   },
   {
+    id: "extensions.registryUrl",
+    label: "Marketplace Registry URL",
+    description:
+      "HTTPS URL of an Open VSX-compatible extension registry. The default uses Open VSX.",
+    type: "string",
+    default: "https://open-vsx.org/api",
+    category: "extensions",
+    scope: "user",
+  },
+  {
+    id: "extensions.maxPackageSizeMB",
+    label: "Maximum Extension Package Size (MB)",
+    description:
+      "Maximum compressed package size accepted from the extension registry. Downloads are streamed to disk; extraction remains separately limited for safety.",
+    type: "number",
+    default: 500,
+    min: 1,
+    max: 2048,
+    step: 50,
+    category: "extensions",
+    scope: "user",
+  },
+  {
     id: "extensions.autoUpdate",
     label: "Auto Update",
-    description: "Controls the automatic update behavior of extensions.",
+    description:
+      "Automatically installs available updates for native extensions with an already trusted registry key. Update packages are still signature-verified and failed runtime activations are rolled back.",
     type: "boolean",
-    default: true,
+    default: false,
     category: "extensions",
     scope: "user",
   },
@@ -451,6 +494,42 @@ export const SETTINGS_SCHEMA: SettingDefinition[] = [
     type: "boolean",
     default: false,
     category: "extensions",
+    scope: "user",
+  },
+  {
+    id: "notifications.soundEnabled",
+    label: "Notification Sound",
+    description: "Play a sound when a notification arrives.",
+    type: "boolean",
+    default: true,
+    category: "notifications",
+    scope: "user",
+  },
+  {
+    id: "notifications.soundTone",
+    label: "Bell Tone",
+    description: "Choose the sound used for notification alerts.",
+    type: "enum",
+    default: "uploaded",
+    options: [
+      { value: "uploaded", label: "Default" },
+      { value: "notification-sound", label: "Bell Tone" },
+      { value: "soft-chime", label: "Soft Chime" },
+      { value: "double-beep", label: "Double Beep" },
+    ],
+    category: "notifications",
+    scope: "user",
+  },
+  {
+    id: "notifications.soundVolume",
+    label: "Notification Volume",
+    description: "Set notification sound volume from 0% to 100%.",
+    type: "number",
+    default: 40,
+    min: 0,
+    max: 100,
+    step: 5,
+    category: "notifications",
     scope: "user",
   },
   {

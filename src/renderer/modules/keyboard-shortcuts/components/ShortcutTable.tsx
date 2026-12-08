@@ -1,6 +1,6 @@
 import React from "react";
 import ShortcutRow from "./ShortcutRow";
-import { ResolvedShortcut } from "../services/ShortcutRegistry";
+import { ResolvedShortcut, ShortcutRegistry } from "../services/ShortcutRegistry";
 
 interface ShortcutTableProps {
   shortcuts: ResolvedShortcut[];
@@ -45,7 +45,9 @@ const ShortcutTable: React.FC<ShortcutTableProps> = ({
       </div>
 
       {shortcuts.map((shortcut) => {
-        const hasConflict = false; // Conflicts are handled at the table level
+        const hasConflict =
+          shortcut.keybinding !== null &&
+          ShortcutRegistry.findByKeybinding(shortcut.keybinding, shortcut.id).length > 0;
         return (
           <ShortcutRow
             key={shortcut.id}

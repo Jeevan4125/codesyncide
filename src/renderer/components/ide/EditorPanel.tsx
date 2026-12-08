@@ -10,10 +10,11 @@ import React, {
   useImperativeHandle,
 } from 'react';
 import { createPortal } from 'react-dom';
-import Editor, { DiffEditor, type OnMount, type DiffOnMount } from '@monaco-editor/react';
+import Editor, { type OnMount } from '@monaco-editor/react';
 import type * as monacoEditor from 'monaco-editor';
-import { X, Circle, FileCode2, Plus, FolderOpen, Sparkles, GitBranch, Folder, Pin } from 'lucide-react';
+import { X, Circle, FileCode2, Plus, FolderOpen, Sparkles, GitBranch, Folder, Pin, Terminal as TerminalIcon } from 'lucide-react';
 import { getFileIcon } from '../../utils/fileIcons';
+import { useIconThemeId } from '../../modules/theme-manager';
 import { setFormattingUiHooks } from '../../modules/prettier-formatter';
 import { setupEmmet } from '../../modules/editor/emmet';
 import Breadcrumbs from './Breadcrumbs';
@@ -28,9 +29,16 @@ import { SettingsJsonEditor } from '../../modules/settings';
 import ImagePreview from './ImagePreview';
 import TabContextMenu from './TabContextMenu';
 import ConfirmDialog from './ConfirmDialog';
-import { setActiveEditor } from './editorAccess';
+import { recordLastEditLocation, setActiveEditor, unregisterEditor } from './editorAccess';
+import { attachInlineDiagnostics, configureProjectCssDiagnostics } from './InlineDiagnostics';
 import BreakpointManager, { BREAKPOINT_STYLES } from './BreakpointManager';
 import WebView from './WebView';
+import { bindSharedDocument } from '../../modules/team-collaboration/services/sharedDocumentBinding';
+import { EditorTypingReporter } from '../../modules/team-collaboration/services/editorTypingReporter';
+import { socketService } from '../../modules/team-collaboration/services/socketService';
+import MonacoDiffView from './MonacoDiffView';
+import TerminalManager from '../terminal/TerminalManager';
+import type { TerminalSession } from '../../store/terminalStore';
 
 export interface OpenFile {
   id: string;
@@ -52,6 +60,9 @@ export interface OpenFile {
   imageMimeType?: string;
   imageSize?: number;
   isPinned?: boolean;
+  isShared?: boolean;
+  sharedRoomId?: string;
+  sharedPath?: string;
   // ===== WEBVIEW SUPPORT =====
   isWebview?: boolean;
   webviewUrl?: string;
@@ -71,8 +82,11 @@ interface EditorPanelProps {
   onCloseTab: (id: string) => void;
   onContentChange: (id: string, content: string) => void;
   onSave: (id: string) => void;
-  onReorderTabs?: (fromIndex: number, toIndex: number) => void;
+  onReorderTabs?: (fromId: string, toId: string) => void;
+  tabOrder?: string[];
+  onReorderEditorTabs?: (fromId: string, toId: string) => void;
   onNewFile?: () => void;
+  onCreateUntitledFile?: () => void;
   onOpenFolder?: () => void;
   onAskAI?: () => void;
   onCloneRepository?: () => void;
@@ -97,6 +111,16 @@ interface EditorPanelProps {
   onAddFileToChat?: (path: string) => void;
   onFindFileReferences?: (path: string) => void;
   workspaceRoot?: string;
+  collaborationSession?: {
+    roomId: string;
+    role: 'owner' | 'editor' | 'viewer';
+  } | null;
+  terminalTabOpen?: boolean;
+  terminalTabActive?: boolean;
+  activeEditorTerminalId?: string | null;
+  terminalSessions?: TerminalSession[];
+  onSelectTerminalTab?: (id: string) => void;
+  onCloseTerminalTab?: (id: string) => void;
 }
 
 export interface EditorPanelHandle {
@@ -135,18 +159,18 @@ export function languageFromFileName(fileName: string): string {
   const ext = fileName.split('.').pop()?.toLowerCase();
   switch (ext) {
     case 'ts':
-      return 'typescript';
     case 'tsx':
-      return 'tsx';
+      return 'typescript';
     case 'js':
     case 'mjs':
     case 'cjs':
-      return 'javascript';
     case 'jsx':
-      return 'jsx';
+      return 'javascript';
     case 'json':
       return 'json';
     case 'css':
+    case 'pcss':
+    case 'postcss':
       return 'css';
     case 'scss':
       return 'scss';
@@ -442,7 +466,7 @@ const DiffTabContent: React.FC<{ payload: NonNullable<OpenFile['diffPayload']>; 
   payload,
   theme,
 }) => {
-  const handleDiffMount: DiffOnMount = useCallback((editor) => {
+  const handleDiffMount = useCallback((editor: monacoEditor.editor.IStandaloneDiffEditor) => {
     editor.updateOptions({
       renderSideBySide: true,
       readOnly: true,
@@ -474,8 +498,7 @@ const DiffTabContent: React.FC<{ payload: NonNullable<OpenFile['diffPayload']>; 
         <span className="opacity-90">{payload.fileName}</span>
       </div>
       <div className="flex-1 overflow-hidden">
-        <DiffEditor
-          height="100%"
+        <MonacoDiffView
           language={payload.diffLanguage}
           original={payload.oldContent}
           modified={payload.newContent}
@@ -503,7 +526,10 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
       onContentChange,
       onSave,
       onReorderTabs,
+      tabOrder = [],
+      onReorderEditorTabs,
       onNewFile,
+      onCreateUntitledFile,
       onOpenFolder,
       onAskAI,
       onCloneRepository,
@@ -528,20 +554,29 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
       onAddFileToChat,
       onFindFileReferences,
       workspaceRoot,
+      collaborationSession,
+      terminalTabOpen = false,
+      terminalTabActive = false,
+      activeEditorTerminalId = null,
+      terminalSessions = [],
+      onSelectTerminalTab,
+      onCloseTerminalTab,
     },
     ref
   ) => {
+    const iconThemeId = useIconThemeId();
     const openFiles = useMemo(
       () =>
         visibleFileIds ? allOpenFiles.filter((f) => visibleFileIds.includes(f.id)) : allOpenFiles,
       [allOpenFiles, visibleFileIds]
     );
 
-    const [dragIndex, setDragIndex] = useState<number | null>(null);
-    const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
-    const draggingRef = useRef<number | null>(null);
+    const [dragTabKey, setDragTabKey] = useState<string | null>(null);
+    const [dragOverTabKey, setDragOverTabKey] = useState<string | null>(null);
+    const draggingRef = useRef<string | null>(null);
     const editorRef = useRef<monacoEditor.editor.IStandaloneCodeEditor | null>(null);
     const monacoRef = useRef<typeof monacoEditor | null>(null);
+    const [editorMountEpoch, setEditorMountEpoch] = useState(0);
     const statusListenersRef = useRef<
       Set<
         (status: {
@@ -653,7 +688,10 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
         if (editorRef.current && isEditorReadyRef.current && !isDiffTab && !isImageTab && !isWebViewTab) {
           requestAnimationFrame(() => {
             try {
-              editorRef.current?.updateOptions({ readOnly: false });
+              editorRef.current?.updateOptions({
+                readOnly: Boolean(activeFile?.isShared && collaborationSession?.role === 'viewer'),
+                domReadOnly: Boolean(activeFile?.isShared && collaborationSession?.role === 'viewer'),
+              });
               editorRef.current?.focus();
             } catch (e) {
               // ignore
@@ -664,7 +702,7 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
 
       window.addEventListener('focus', handleWindowFocus);
       return () => window.removeEventListener('focus', handleWindowFocus);
-    }, [isDiffTab, isImageTab, isWebViewTab]);
+    }, [activeFile?.isShared, collaborationSession?.role, isDiffTab, isImageTab, isWebViewTab]);
 
     useEffect(() => {
       const observer = new MutationObserver(() => {
@@ -727,27 +765,45 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
     }, []);
 
     useEffect(() => {
-      if (activeFileIdRef.current !== activeFileId) {
-        activeFileIdRef.current = activeFileId;
+      activeFileIdRef.current = activeFileId;
+      if (
+        !activeFile ||
+        isDiffTab ||
+        isImageTab ||
+        isWebViewTab ||
+        !editorRef.current ||
+        !monacoRef.current ||
+        !isEditorReadyRef.current
+      ) {
+        return;
+      }
 
-        if (
-          activeFile &&
-          !isDiffTab &&
-          !isImageTab &&
-          !isWebViewTab &&
-          editorRef.current &&
-          !isUpdatingContentRef.current &&
-          isEditorReadyRef.current
-        ) {
-          const model = editorRef.current.getModel();
-          if (model && model.getValue() !== activeFile.content) {
-            isUpdatingContentRef.current = true;
-            model.setValue(activeFile.content);
-            setTimeout(() => {
-              isUpdatingContentRef.current = false;
-            }, 50);
-          }
-        }
+      const editor = editorRef.current;
+      const monaco = monacoRef.current;
+      const modelUri = monaco.Uri.parse(
+        `inmemory://c2x/${encodeURIComponent(activeFile.path || activeFile.id)}`,
+      );
+      let model = monaco.editor.getModel(modelUri);
+      const language = activeFile.language === 'tsx'
+        ? 'typescript'
+        : activeFile.language === 'jsx'
+          ? 'javascript'
+          : activeFile.language;
+      if (!model) {
+        model = monaco.editor.createModel(activeFile.content, language, modelUri);
+      } else if (model.getLanguageId() !== language) {
+        monaco.editor.setModelLanguage(model, language);
+      }
+      if (editor.getModel() !== model) {
+        editor.setModel(model);
+      }
+      setActiveEditor(editor, monaco);
+      if (model.getValue() !== activeFile.content && !activeFile.isDirty) {
+        isUpdatingContentRef.current = true;
+        model.setValue(activeFile.content);
+        window.setTimeout(() => {
+          isUpdatingContentRef.current = false;
+        }, 50);
       }
     }, [activeFileId, activeFile, isDiffTab, isImageTab, isWebViewTab]);
 
@@ -903,6 +959,15 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
 
     useEffect(() => {
       setFormattingUiHooks({
+        onFormattingComplete: (filePath: string, changed: boolean) => {
+          window.dispatchEvent(new CustomEvent('codesync:output-message', {
+            detail: {
+              message: changed
+                ? `Prettier formatted ${filePath}.`
+                : `Prettier: no changes needed for ${filePath}.`,
+            },
+          }));
+        },
         onFormattingError: (filePath: string, message: string) => {
           formattingErrorRef.current?.(filePath, message);
         },
@@ -914,8 +979,10 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
         editorRef.current = editor;
         monacoRef.current = monaco;
         isEditorReadyRef.current = true;
+        setEditorMountEpoch((epoch) => epoch + 1);
 
         setActiveEditor(editor, monaco);
+        attachInlineDiagnostics(editor, monaco);
         console.log('🔥 Editor mounted and stored!');
 
         const container = editor.getContainerDomNode();
@@ -1053,6 +1120,7 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
         // Track focus
         editor.onDidFocusEditorText(() => {
           isEditorFocusedRef.current = true;
+          setActiveEditor(editor, monaco);
         });
 
         editor.onDidBlurEditorText(() => {
@@ -1061,7 +1129,10 @@ const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(
 
         // ===== FIX: Broadcast status on various events =====
         editor.onDidChangeCursorPosition(() => broadcastStatus());
-        editor.onDidChangeModelContent(() => broadcastStatus());
+        editor.onDidChangeModelContent(() => {
+          recordLastEditLocation(editor);
+          broadcastStatus();
+        });
         editor.onDidChangeModel(() => broadcastStatus());
         
         // ===== FIX: Listen to ALL marker changes =====
@@ -1077,12 +1148,26 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
         // Also broadcast initial status
         broadcastStatus();
 
-        const unSubSettings = SettingsStore.subscribe(() => {
-          const enabled = Boolean(SettingsStore.get("editor.minimap.enabled"));
+        const applySettings = () => {
           if (editorRef.current && typeof editorRef.current.updateOptions === 'function') {
-            editorRef.current.updateOptions({ minimap: { enabled } });
+            editorRef.current.updateOptions({
+              fontSize: Number(SettingsStore.get("editor.fontSize")),
+              fontFamily: String(SettingsStore.get("editor.fontFamily")),
+              fontLigatures: Boolean(SettingsStore.get("editor.fontLigatures")),
+              tabSize: Number(SettingsStore.get("editor.tabSize")),
+              insertSpaces: Boolean(SettingsStore.get("editor.insertSpaces")),
+              wordWrap: String(SettingsStore.get("editor.wordWrap")) as 'off' | 'on' | 'wordWrapColumn' | 'bounded',
+              cursorStyle: String(SettingsStore.get("editor.cursorStyle")) as 'line' | 'block' | 'underline' | 'line-thin' | 'block-outline' | 'underline-thin',
+              cursorBlinking: String(SettingsStore.get("editor.cursorBlinking")) as 'blink' | 'smooth' | 'phase' | 'expand' | 'solid',
+              renderWhitespace: String(SettingsStore.get("editor.renderWhitespace")) as 'none' | 'boundary' | 'selection' | 'trailing' | 'all',
+              lineNumbers: String(SettingsStore.get("editor.lineNumbers")) as 'on' | 'off' | 'relative' | 'interval',
+              minimap: { enabled: Boolean(SettingsStore.get("editor.minimap.enabled")) },
+              smoothScrolling: Boolean(SettingsStore.get("editor.smoothScrolling")),
+            });
           }
-        });
+        };
+        applySettings();
+        const unSubSettings = SettingsStore.subscribe(applySettings);
 
         editor.onDidDispose(() => {
           unSubSettings();
@@ -1095,12 +1180,13 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
           renderWhitespace: 'selection',
           renderControlCharacters: false,
           renderLineHighlight: 'all',
+          renderValidationDecorations: 'on',
           renderFinalNewline: 'on',
           codeLens: false,
           inlayHints: { enabled: 'off' },
           automaticLayout: true,
-          readOnly: false,
-          domReadOnly: false,
+          readOnly: Boolean(activeFile?.isShared && collaborationSession?.role === 'viewer'),
+          domReadOnly: Boolean(activeFile?.isShared && collaborationSession?.role === 'viewer'),
         });
 
         if (container) {
@@ -1131,6 +1217,7 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
         }
 
         editor.addCommand(monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF, () => {
+          if (activeFile?.isShared && collaborationSession?.role === 'viewer') return;
           editor.getAction('editor.action.formatDocument')?.run();
         });
 
@@ -1140,6 +1227,7 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
             monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyF
           ),
           () => {
+            if (activeFile?.isShared && collaborationSession?.role === 'viewer') return;
             const selection = editor.getSelection();
             const hasSelection = selection && !selection.isEmpty();
             editor
@@ -1151,7 +1239,7 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
         );
 
         editor.onDidPaste((e) => {
-          if (!formatOnPaste) return;
+          if (!formatOnPaste || (activeFile?.isShared && collaborationSession?.role === 'viewer')) return;
           const model = editor.getModel();
           if (!model) return;
 
@@ -1197,17 +1285,111 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
           isEditorReadyRef.current = false;
           editorRef.current = null;
           monacoRef.current = null;
-          setActiveEditor(null, null);
+          unregisterEditor(editor);
         };
       },
-      [formatOnPaste, broadcastStatus, onEditorMount, getBreakpointManager, toggleBreakpoint]
+      [
+        activeFile?.isShared,
+        broadcastStatus,
+        collaborationSession?.role,
+        formatOnPaste,
+        getBreakpointManager,
+        onEditorMount,
+        toggleBreakpoint,
+      ]
     );
+
+    useEffect(() => {
+      const file = activeFile;
+      const editor = editorRef.current;
+      if (
+        !file?.isShared ||
+        !file.sharedRoomId ||
+        !file.sharedPath ||
+        collaborationSession?.roomId !== file.sharedRoomId ||
+        !editor
+      ) {
+        return;
+      }
+
+      let disposed = false;
+      let disposeBinding: (() => void) | null = null;
+      const socket = socketService.getSocket();
+      const typingReporter =
+        socket && ["owner", "editor"].includes(collaborationSession?.role || "")
+          ? new EditorTypingReporter(socket, file.sharedRoomId, file.sharedPath)
+          : null;
+      const bindCurrentModel = async () => {
+        disposeBinding?.();
+        disposeBinding = null;
+        const model = editor.getModel();
+        if (!model) return;
+        try {
+          const cleanup = await bindSharedDocument(
+            file.sharedRoomId!,
+            file.sharedPath!,
+            editor,
+            model,
+            () => typingReporter?.notifyEdit(),
+          );
+          if (disposed || editor.getModel() !== model) {
+            cleanup();
+            return;
+          }
+          disposeBinding = cleanup;
+        } catch (error) {
+          console.error("Could not bind the shared Monaco document:", error);
+          window.dispatchEvent(
+            new CustomEvent("showToast", {
+              detail: {
+                message: error instanceof Error ? error.message : "Shared document synchronization failed",
+                type: "error",
+              },
+            }),
+          );
+        }
+      };
+      const modelChangeListener = editor.onDidChangeModel(() => {
+        void bindCurrentModel();
+      });
+      void bindCurrentModel();
+
+      return () => {
+        disposed = true;
+        typingReporter?.dispose();
+        modelChangeListener.dispose();
+        disposeBinding?.();
+      };
+    }, [
+      activeFile?.id,
+      activeFile?.isShared,
+      activeFile?.sharedPath,
+      activeFile?.sharedRoomId,
+      collaborationSession?.role,
+      collaborationSession?.roomId,
+      editorMountEpoch,
+    ]);
+
+    useEffect(() => {
+      if (!editorMountEpoch || !monacoRef.current) return;
+      void configureProjectCssDiagnostics(monacoRef.current, workspaceRoot).catch((error: unknown) => {
+        console.error("[InlineDiagnostics] Could not configure project CSS diagnostics:", error);
+      });
+    }, [editorMountEpoch, workspaceRoot]);
 
     const handleKeyDown = (e: React.KeyboardEvent) => {
       // Only handle global shortcuts - let all other keys pass through
       if ((e.ctrlKey || e.metaKey) && e.key === 's') {
         e.preventDefault();
-        if (activeFile && !isDiffTab && !isImageTab && !isWebViewTab) onSave(activeFile.id);
+        if (
+          activeFile &&
+          !isSharedReadOnly &&
+          !isDiffTab &&
+          !isImageTab &&
+          !isWebViewTab
+        ) {
+          onSave(activeFile.id);
+        }
         return;
       }
 
@@ -1222,35 +1404,43 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
       // Let all other key events pass through to the editor
     };
 
-    const handleTabDragStart = (e: React.DragEvent, index: number) => {
-      draggingRef.current = index;
-      setDragIndex(index);
+    const handleTabDragStart = (e: React.DragEvent, key: string) => {
+      draggingRef.current = key;
+      setDragTabKey(key);
       e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', String(index));
+      e.dataTransfer.setData('application/x-c2x-editor-tab', key);
+      e.dataTransfer.setData('text/plain', key);
     };
 
-    const handleTabDragOver = (e: React.DragEvent, index: number) => {
+    const handleTabDragOver = (e: React.DragEvent, key: string) => {
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
-      if (draggingRef.current === null) return;
-      if (dragOverIndex !== index) {
-        setDragOverIndex(index);
-      }
+      setDragOverTabKey(key);
     };
 
-    const handleTabDragLeave = (index: number) => {
-      setDragOverIndex((cur) => (cur === index ? null : cur));
-    };
-
-    const handleTabDrop = (e: React.DragEvent, index: number) => {
+    const handleTabDrop = (e: React.DragEvent, targetKey: string) => {
       e.preventDefault();
-      const fromIndex = draggingRef.current;
-      if (fromIndex === null || fromIndex === index) {
+      e.stopPropagation();
+      const terminalId = e.dataTransfer.getData('application/x-c2x-terminal-id');
+      if (terminalId) {
+        window.dispatchEvent(new CustomEvent('terminal:move-to-editor', {
+          detail: { terminalId },
+        }));
         resetDragState();
         return;
       }
-      onReorderTabs?.(fromIndex, index);
+      const fromKey = e.dataTransfer.getData('application/x-c2x-editor-tab') || draggingRef.current;
+      if (fromKey && fromKey !== targetKey) {
+        onReorderEditorTabs?.(fromKey, targetKey);
+        if (fromKey.startsWith('file:') && targetKey.startsWith('file:')) {
+          onReorderTabs?.(fromKey.slice(5), targetKey.slice(5));
+        }
+      }
       resetDragState();
+    };
+
+    const handleTabDragLeave = (key: string) => {
+      setDragOverTabKey((current) => current === key ? null : current);
     };
 
     const handleTabDragEnd = () => {
@@ -1259,8 +1449,8 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
 
     const resetDragState = () => {
       draggingRef.current = null;
-      setDragIndex(null);
-      setDragOverIndex(null);
+      setDragTabKey(null);
+      setDragOverTabKey(null);
     };
 
     const handleTabContextMenu = useCallback(
@@ -1445,6 +1635,9 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
       setPendingCloseFile(null);
     }, []);
 
+    const isSharedReadOnly = Boolean(
+      activeFile?.isShared && collaborationSession?.role === 'viewer',
+    );
     const editorOptions = useMemo<monacoEditor.editor.IStandaloneEditorConstructionOptions>(
       () => ({
         smoothScrolling: true,
@@ -1460,6 +1653,7 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
           horizontalHasArrows: false,
           alwaysConsumeMouseWheel: false,
         },
+        padding: { top: 8, bottom: 8 },
         fontFamily: 'Consolas, "Courier New", monospace',
         fontSize: 13,
         lineHeight: 1.5,
@@ -1527,12 +1721,19 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
         wordWrap: 'off',
         wrappingIndent: 'none',
         automaticLayout: true,
-        readOnly: false,
-        domReadOnly: false,
+        readOnly: isSharedReadOnly,
+        domReadOnly: isSharedReadOnly,
         dragAndDrop: true,
       }),
-      []
+      [isSharedReadOnly]
     );
+
+    useEffect(() => {
+      editorRef.current?.updateOptions({
+        readOnly: isSharedReadOnly,
+        domReadOnly: isSharedReadOnly,
+      });
+    }, [isSharedReadOnly]);
 
     useEffect(() => {
       const closeEditorMenu = () => setEditorContextMenu(null);
@@ -1544,6 +1745,12 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
       setEditorContextMenu(null);
       const editor = editorRef.current;
       if (!editor) return;
+      if (
+        isSharedReadOnly &&
+        ['cut', 'paste', 'format', 'format-with', 'rename', 'refactor'].includes(action)
+      ) {
+        return;
+      }
 
       if (action === 'copy') {
         document.execCommand('copy');
@@ -1572,10 +1779,10 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
       } else if (action === 'stop-live-server') {
         window.dispatchEvent(new CustomEvent('stopLiveServer'));
       }
-    }, [activeFile]);
+    }, [activeFile, isSharedReadOnly]);
 
     // Empty state
-    if (openFiles.length === 0 || !activeFile) {
+    if ((openFiles.length === 0 || !activeFile) && !terminalTabActive) {
       return (
         <div
           className="h-full flex flex-col items-center justify-center text-center px-4 overflow-y-auto"
@@ -1698,11 +1905,34 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
         <div
           className="flex items-center overflow-x-auto flex-shrink-0 scrollbar-thin px-2 py-1.5 gap-0.5"
           style={tabBarStyle}
+          onDragOver={(event) => {
+            if (event.dataTransfer.types.includes('application/x-c2x-terminal-id') ||
+                event.dataTransfer.types.includes('application/x-c2x-editor-tab')) {
+              event.preventDefault();
+              event.dataTransfer.dropEffect = 'move';
+            }
+          }}
+          onDrop={(event) => {
+            const terminalId = event.dataTransfer.getData('application/x-c2x-terminal-id');
+            if (terminalId) {
+              event.preventDefault();
+              window.dispatchEvent(new CustomEvent('terminal:move-to-editor', {
+                detail: { terminalId },
+              }));
+              return;
+            }
+            const fromKey = event.dataTransfer.getData('application/x-c2x-editor-tab');
+            if (fromKey) {
+              event.preventDefault();
+              onReorderEditorTabs?.(fromKey, '');
+            }
+          }}
         >
           {openFiles.map((file, index) => {
-            const isActive = file.id === activeFileId;
-            const isDragging = dragIndex === index;
-            const isDragOver = dragOverIndex === index && dragIndex !== index;
+            const isActive = !terminalTabActive && file.id === activeFileId;
+            const tabKey = `file:${file.id}`;
+            const isDragging = dragTabKey === tabKey;
+            const isDragOver = dragOverTabKey === tabKey && dragTabKey !== tabKey;
             const isDiff = file.language === 'diff';
             const isImage = file.language === 'image';
             const isWebView = file.language === 'webview';
@@ -1713,12 +1943,26 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
               <div
                 key={file.id}
                 draggable
-                onDragStart={(e) => handleTabDragStart(e, index)}
-                onDragOver={(e) => handleTabDragOver(e, index)}
-                onDragLeave={() => handleTabDragLeave(index)}
-                onDrop={(e) => handleTabDrop(e, index)}
+                role="tab"
+                aria-selected={isActive}
+                onDragStart={(event) => handleTabDragStart(event, tabKey)}
+                onDragOver={(event) => handleTabDragOver(event, tabKey)}
+                onDragLeave={() => handleTabDragLeave(tabKey)}
+                onDrop={(event) => handleTabDrop(event, tabKey)}
                 onDragEnd={handleTabDragEnd}
-                onClick={() => onSelectTab(file.id)}
+                onDoubleClick={() => {
+                  if (!pinned) handleTogglePin(file.id);
+                }}
+                onMouseDown={(event) => {
+                  if (event.button === 0) {
+                    event.stopPropagation();
+                    onSelectTab(file.id);
+                  }
+                }}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onSelectTab(file.id);
+                }}
                 onContextMenu={(e) => handleTabContextMenu(e, file, index)}
                 className={`group flex items-center gap-1.5 px-3 py-1 text-xs cursor-pointer select-none flex-shrink-0 transition-all duration-150 rounded-md ${
                   isActive
@@ -1727,7 +1971,7 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
                 } ${isDragging ? 'opacity-40 scale-95' : ''} ${
                   isDragOver ? 'scale-105 bg-primary/5' : ''
                 }`}
-                style={activeTabStyle(isActive)}
+                style={{ ...activeTabStyle(isActive), order: tabOrder.indexOf(tabKey) < 0 ? 10000 + index : tabOrder.indexOf(tabKey) }}
                 title={file.path}
               >
                 {pinned && <Pin size={10} className="flex-shrink-0 opacity-60 rotate-45" />}
@@ -1735,7 +1979,7 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
                   {isDiff ? <FileCode2 size={13} /> : 
                    isImage ? <FileCode2 size={13} className="text-blue-400" /> :
                    isWebView ? <span className="text-green-400">🌐</span> :
-                   getFileIcon(file.name)}
+                   getFileIcon(file.name, iconThemeId)}
                 </span>
                 <span className="truncate max-w-[220px]">{file.name}</span>
                 
@@ -1750,6 +1994,8 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
 
                 {!pinned ? (
                   <button
+                    type="button"
+                    onMouseDown={(event) => event.stopPropagation()}
                     onClick={(e) => handleCloseTabWithWarning(file, e)}
                     className={`p-0.5 rounded hover:bg-btn-hover flex-shrink-0 transition-all duration-150 ${
                       isActive || hasUnsavedChanges ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
@@ -1766,11 +2012,85 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
             );
           })}
 
-          {onNewFile && (
+          {terminalTabOpen && terminalSessions.map((terminal) => {
+            const isActive = terminalTabActive && terminal.id === activeEditorTerminalId;
+            const tabKey = `terminal:${terminal.id}`;
+            const isDragging = dragTabKey === tabKey;
+            const isDragOver = dragOverTabKey === tabKey && dragTabKey !== tabKey;
+            return (
+              <div
+                key={terminal.id}
+                draggable
+                role="tab"
+                aria-selected={isActive}
+                onDragStart={(event) => handleTabDragStart(event, tabKey)}
+                onDragOver={(event) => handleTabDragOver(event, tabKey)}
+                onDragLeave={() => handleTabDragLeave(tabKey)}
+                onDrop={(event) => handleTabDrop(event, tabKey)}
+                onDragEnd={handleTabDragEnd}
+                onMouseDown={(event) => {
+                  if (event.button === 0) {
+                    event.stopPropagation();
+                    onSelectTerminalTab?.(terminal.id);
+                  }
+                }}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onSelectTerminalTab?.(terminal.id);
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onSelectTerminalTab?.(terminal.id);
+                  window.dispatchEvent(new CustomEvent('terminal:tab-context-menu', {
+                    detail: { terminalId: terminal.id, x: event.clientX, y: event.clientY },
+                  }));
+                }}
+                className={`group flex shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-md px-3 py-1 text-xs transition-all ${isDragging ? 'opacity-40' : ''} ${isDragOver ? 'bg-primary/10' : ''} ${
+                  isActive ? 'text-primary' : 'text-secondary hover:bg-btn-hover/30 hover:text-primary'
+                }`}
+                style={{ ...activeTabStyle(isActive), order: tabOrder.indexOf(tabKey) < 0 ? 10000 + openFiles.length : tabOrder.indexOf(tabKey) }}
+                title={terminal.title}
+              >
+                <TerminalIcon size={13} className="text-emerald-400" />
+                <span>{terminal.title}</span>
+                <button
+                  type="button"
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onCloseTerminalTab?.(terminal.id);
+                  }}
+                  className={`rounded p-0.5 transition-opacity hover:bg-btn-hover ${
+                    isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                  }`}
+                  title="Move Terminal to Panel"
+                  aria-label={`Move ${terminal.title} to Panel`}
+                >
+                  <X size={10} />
+                </button>
+              </div>
+            );
+          })}
+
+          {(onCreateUntitledFile || onNewFile) && (
             <button
-              onClick={onNewFile}
+              type="button"
+              onPointerDown={(event) => {
+                event.stopPropagation();
+              }}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (onCreateUntitledFile) {
+                  onCreateUntitledFile();
+                } else {
+                  onNewFile?.();
+                }
+              }}
               className="flex items-center justify-center w-6 h-6 rounded hover:bg-btn-hover/30 text-secondary hover:text-primary transition-all duration-150 flex-shrink-0"
+              style={{ order: 20000 }}
               title="New File"
+              aria-label="New File"
             >
               <Plus size={14} />
             </button>
@@ -1865,7 +2185,7 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
           />
         )}
 
-        {activeFile && !isDiffTab && !isWebViewTab && (
+        {activeFile && !terminalTabActive && !isDiffTab && !isWebViewTab && (
           <Breadcrumbs
             editor={editorRef.current}
             workspaceName={workspaceName}
@@ -1877,14 +2197,26 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
           />
         )}
 
-        <div 
-          className="flex-1 overflow-hidden"
+        <div
+          className="relative flex-1 overflow-hidden"
           style={{
             position: 'relative',
             pointerEvents: 'auto',
             zIndex: 1
           }}
         >
+          {terminalTabOpen && terminalSessions.length > 0 && (
+            <div
+              className="absolute inset-0 overflow-hidden"
+              style={{ display: terminalTabActive ? 'block' : 'none' }}
+            >
+              <TerminalManager placement="editor" hideTabs />
+            </div>
+          )}
+          <div
+            className="h-full min-h-0 overflow-hidden"
+            style={{ display: terminalTabActive ? 'none' : 'block' }}
+          >
           {minimapHoverData?.visible && (
             <div
               className="absolute right-[130px] z-50 pointer-events-none rounded-xl shadow-2xl p-4 font-mono text-xs border border-border bg-[#1e1e1e] text-foreground animate-fadeIn"
@@ -1992,6 +2324,7 @@ const markerDisposable = monaco.editor.onDidChangeMarkers((uris: monacoEditor.Ur
               />
             )
           )}
+          </div>
         </div>
       </div>
     );
